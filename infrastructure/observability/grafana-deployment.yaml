@@ -25,7 +25,8 @@ spec:
         runAsNonRoot: true
       containers:
       - name: grafana
-        image: grafana/grafana:latest
+        # Pinned for reproducible local demos; see docs/LOCAL_DEMO_LIMITS.md
+        image: grafana/grafana:13.3.3
         env:
         - name: GF_AUTH_ANONYMOUS_ENABLED
           value: "true"

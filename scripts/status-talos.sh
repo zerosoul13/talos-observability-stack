@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 set -euo pipefail
 
@@ -10,24 +10,12 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Configuration
-CLUSTER_NAME="talos-local"
-NETWORK_NAME="talos-net"
-CONTROL_PLANE_NAME="talos-cp-01"
-WORKER_1_NAME="talos-worker-01"
-WORKER_2_NAME="talos-worker-02"
+CLUSTER_NAME="${TALOS_CLUSTER_NAME:-talos-local}"
 
 # Helper functions
-log_info() {
-    echo -e "${GREEN}[INFO]${NC} $1"
-}
-
-log_warn() {
-    echo -e "${YELLOW}[WARN]${NC} $1"
-}
-
-log_error() {
-    echo -e "${RED}[ERROR]${NC} $1"
-}
+log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
 log_section() {
     echo
@@ -36,193 +24,148 @@ log_section() {
     echo -e "${BLUE}================================================================${NC}"
 }
 
+port_open() {
+    local port=$1
+    if command -v nc >/dev/null 2>&1; then
+        nc -z -w2 127.0.0.1 "${port}" >/dev/null 2>&1
+    else
+        timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" >/dev/null 2>&1
+    fi
+}
+
 check_docker_containers() {
     log_section "Docker Container Status"
 
-    local containers=("${CONTROL_PLANE_NAME}" "${WORKER_1_NAME}" "${WORKER_2_NAME}")
-    local running=0
-    local stopped=0
-    local missing=0
+    if ! command -v docker >/dev/null 2>&1; then
+        log_error "docker not installed"
+        return 0
+    fi
 
-    for container in "${containers[@]}"; do
-        if docker ps --format '{{.Names}}' | grep -q "^${container}$"; then
-            echo -e "  ${GREEN}✓${NC} ${container} - Running"
-            running=$((running + 1))
-        elif docker ps -a --format '{{.Names}}' | grep -q "^${container}$"; then
-            echo -e "  ${RED}✗${NC} ${container} - Stopped"
-            stopped=$((stopped + 1))
-        else
-            echo -e "  ${RED}✗${NC} ${container} - Not Found"
-            missing=$((missing + 1))
-        fi
-    done
+    local running stopped total
+    running="$( { docker ps --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null || true; } | wc -l | tr -d '[:space:]')"
+    total="$( { docker ps -a --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null || true; } | wc -l | tr -d '[:space:]')"
+    stopped=$(( total - running ))
+
+    if [ "${total}" -eq 0 ]; then
+        log_warn "No Docker containers found for cluster '${CLUSTER_NAME}'"
+        return 0
+    fi
+
+    docker ps -a --filter "name=${CLUSTER_NAME}" \
+        --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || true
 
     echo
-    echo "Summary: ${running} running, ${stopped} stopped, ${missing} missing"
-
-    if [ $running -eq 3 ]; then
-        return 0
-    else
-        return 1
-    fi
+    echo "Summary: ${running} running, ${stopped} stopped (${total} total)"
 }
 
 check_docker_network() {
     log_section "Docker Network Status"
 
-    if docker network inspect "${NETWORK_NAME}" &> /dev/null; then
-        echo -e "  ${GREEN}✓${NC} Network ${NETWORK_NAME} exists"
-
-        # Show network details
-        echo
-        echo "Network Details:"
-        docker network inspect "${NETWORK_NAME}" --format '  Subnet: {{range .IPAM.Config}}{{.Subnet}}{{end}}'
-        docker network inspect "${NETWORK_NAME}" --format '  Gateway: {{range .IPAM.Config}}{{.Gateway}}{{end}}'
-
-        echo
-        echo "Connected Containers:"
-        docker network inspect "${NETWORK_NAME}" --format '{{range $k, $v := .Containers}}  - {{$v.Name}} ({{$v.IPv4Address}}){{println}}{{end}}'
-
+    if ! command -v docker >/dev/null 2>&1; then
         return 0
+    fi
+
+    local networks
+    networks="$(docker network ls --filter "name=${CLUSTER_NAME}" --format '{{.Name}}' 2>/dev/null || true)"
+    if [ -n "${networks}" ]; then
+        echo -e "  ${GREEN}✓${NC} Networks for '${CLUSTER_NAME}':"
+        echo "${networks}" | sed 's/^/    - /'
     else
-        echo -e "  ${RED}✗${NC} Network ${NETWORK_NAME} not found"
-        return 1
+        echo -e "  ${YELLOW}⚠${NC} No Docker networks matched '${CLUSTER_NAME}'"
     fi
 }
 
 check_talos_health() {
-    log_section "Talos Nodes Health"
+    log_section "Talos Health"
 
-    if ! command -v talosctl &> /dev/null; then
+    if ! command -v talosctl >/dev/null 2>&1; then
         log_error "talosctl not installed"
-        return 1
+        return 0
     fi
 
-    local talosconfig="${HOME}/.talos/config"
-    if [ ! -f "$talosconfig" ]; then
-        log_error "Talosconfig not found at ${talosconfig}"
-        return 1
+    if ! talosctl cluster show --name "${CLUSTER_NAME}" >/dev/null 2>&1; then
+        log_warn "Cluster '${CLUSTER_NAME}' not found by talosctl"
+        return 0
     fi
 
-    echo "Checking Talos API connectivity..."
+    echo "Cluster Info:"
+    talosctl cluster show --name "${CLUSTER_NAME}" 2>/dev/null | sed 's/^/  /' || true
     echo
 
-    # Check control plane
-    if talosctl --talosconfig "$talosconfig" --nodes 172.30.0.2 version &> /dev/null; then
-        echo -e "  ${GREEN}✓${NC} Control Plane (172.30.0.2) - Talos API Reachable"
-
-        # Get version info
-        local version=$(talosctl --talosconfig "$talosconfig" --nodes 172.30.0.2 version --short 2>/dev/null | head -1)
-        echo "    Version: ${version}"
+    echo "Talos Health:"
+    if talosctl --context "${CLUSTER_NAME}" health 2>/dev/null | sed 's/^/  /'; then
+        echo -e "  ${GREEN}✓${NC} Talos API health check passed"
     else
-        echo -e "  ${RED}✗${NC} Control Plane (172.30.0.2) - Talos API Unreachable"
+        echo -e "  ${RED}✗${NC} Talos API health check failed"
     fi
-
-    # Check workers
-    local workers=("172.30.0.3" "172.30.0.4")
-    local worker_names=("${WORKER_1_NAME}" "${WORKER_2_NAME}")
-
-    for i in "${!workers[@]}"; do
-        local ip="${workers[$i]}"
-        local name="${worker_names[$i]}"
-
-        if talosctl --talosconfig "$talosconfig" --nodes "$ip" version &> /dev/null; then
-            echo -e "  ${GREEN}✓${NC} ${name} (${ip}) - Talos API Reachable"
-        else
-            echo -e "  ${RED}✗${NC} ${name} (${ip}) - Talos API Unreachable"
-        fi
-    done
 }
 
 check_kubernetes_cluster() {
     log_section "Kubernetes Cluster Status"
 
-    if ! command -v kubectl &> /dev/null; then
+    if ! command -v kubectl >/dev/null 2>&1; then
         log_error "kubectl not installed"
-        return 1
+        return 0
     fi
 
-    # Check if cluster is reachable
-    if ! kubectl cluster-info &> /dev/null; then
+    if ! kubectl cluster-info >/dev/null 2>&1; then
         log_error "Cannot connect to Kubernetes cluster"
         echo "  Make sure kubeconfig is configured correctly"
-        return 1
+        return 0
     fi
 
     echo "Cluster Information:"
-    kubectl cluster-info 2>/dev/null | head -2
+    kubectl cluster-info 2>/dev/null | head -n 2
 
     echo
     echo "Node Status:"
-    kubectl get nodes
+    kubectl get nodes -o wide || true
 
     echo
     echo "System Pods Status:"
-    kubectl get pods -n kube-system
-
-    echo
-    echo "Storage Classes:"
-    kubectl get storageclass
+    kubectl get pods -n kube-system || true
 
     echo
     echo "Namespaces:"
-    kubectl get namespaces
+    kubectl get namespaces || true
 }
 
 check_resource_usage() {
     log_section "Resource Usage"
 
+    if ! command -v docker >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local containers=()
+    mapfile -t containers < <(docker ps --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null || true)
+
+    if [ "${#containers[@]}" -eq 0 ]; then
+        log_warn "No running containers matched '${CLUSTER_NAME}'"
+        return 0
+    fi
+
     echo "Docker Container Stats:"
-    echo
-
-    docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}" \
-        "${CONTROL_PLANE_NAME}" "${WORKER_1_NAME}" "${WORKER_2_NAME}" 2>/dev/null || log_warn "Could not retrieve container stats"
-
-    echo
-    echo "Docker Volumes:"
-    docker volume ls --filter "name=talos" --format "table {{.Name}}\t{{.Driver}}\t{{.Mountpoint}}"
+    docker stats --no-stream \
+        --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}" \
+        "${containers[@]}" 2>/dev/null || log_warn "Could not retrieve container stats"
 }
 
 check_exposed_ports() {
     log_section "Exposed Ports"
 
-    echo "Port Bindings:"
+    echo -e "  Kubernetes API: https://127.0.0.1:6443"
+    echo -e "  Talos API:      https://127.0.0.1:50000"
+    echo -e "  Grafana/Prometheus are reached via port-forward (make grafana-dashboard / make prometheus-ui)"
     echo
-    echo -e "  Kubernetes API:    https://127.0.0.1:6443"
-    echo -e "  Talos API:         https://127.0.0.1:50000"
-    echo -e "  HTTP:              http://127.0.0.1:80"
-    echo -e "  HTTPS:             https://127.0.0.1:443"
 
-    echo
-    echo "Testing Port Connectivity:"
-
-    # Test Kubernetes API
-    if nc -z -w2 127.0.0.1 6443 &> /dev/null; then
-        echo -e "  ${GREEN}✓${NC} Port 6443 (Kubernetes API) - Listening"
-    else
-        echo -e "  ${RED}✗${NC} Port 6443 (Kubernetes API) - Not Listening"
-    fi
-
-    # Test Talos API
-    if nc -z -w2 127.0.0.1 50000 &> /dev/null; then
-        echo -e "  ${GREEN}✓${NC} Port 50000 (Talos API) - Listening"
-    else
-        echo -e "  ${RED}✗${NC} Port 50000 (Talos API) - Not Listening"
-    fi
-
-    # Test HTTP
-    if nc -z -w2 127.0.0.1 80 &> /dev/null; then
-        echo -e "  ${GREEN}✓${NC} Port 80 (HTTP) - Listening"
-    else
-        echo -e "  ${YELLOW}⚠${NC} Port 80 (HTTP) - Not Listening (Normal if Traefik not deployed)"
-    fi
-
-    # Test HTTPS
-    if nc -z -w2 127.0.0.1 443 &> /dev/null; then
-        echo -e "  ${GREEN}✓${NC} Port 443 (HTTPS) - Listening"
-    else
-        echo -e "  ${YELLOW}⚠${NC} Port 443 (HTTPS) - Not Listening (Normal if Traefik not deployed)"
-    fi
+    for port in 6443 50000; do
+        if port_open "${port}"; then
+            echo -e "  ${GREEN}✓${NC} Port ${port} - Listening"
+        else
+            echo -e "  ${RED}✗${NC} Port ${port} - Not Listening"
+        fi
+    done
 }
 
 print_summary() {
@@ -230,13 +173,7 @@ print_summary() {
 
     local issues=0
 
-    # Check containers
-    if ! docker ps --format '{{.Names}}' | grep -q "^${CONTROL_PLANE_NAME}$"; then
-        issues=$((issues + 1))
-    fi
-
-    # Check kubectl
-    if command -v kubectl &> /dev/null && kubectl cluster-info &> /dev/null; then
+    if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
         echo -e "  ${GREEN}✓${NC} Cluster is operational"
     else
         echo -e "  ${RED}✗${NC} Cluster is not operational"
@@ -244,23 +181,21 @@ print_summary() {
     fi
 
     echo
-    if [ $issues -eq 0 ]; then
+    if [ "${issues}" -eq 0 ]; then
         log_info "All systems operational!"
         echo
         echo "Useful Commands:"
         echo "  kubectl get nodes"
         echo "  kubectl get pods -A"
-        echo "  talosctl dashboard"
-        echo "  talosctl health"
-        echo "  make deploy-traefik    # Deploy ingress controller"
+        echo "  make verify                  # Verify observability stack and Alloy"
+        echo "  make bootstrap               # Create/reuse cluster and deploy stack"
         echo "  make deploy-observability    # Deploy monitoring stack"
     else
         log_error "Cluster has ${issues} issues"
         echo
         echo "Troubleshooting:"
-        echo "  1. Check Docker logs: docker logs ${CONTROL_PLANE_NAME}"
-        echo "  2. Check Talos logs: talosctl --nodes 172.30.0.2 logs"
-        echo "  3. Destroy and recreate: make destroy-infra && make deploy-infra"
+        echo "  1. Check Docker containers: docker ps -a --filter name=${CLUSTER_NAME}"
+        echo "  2. Destroy and recreate: make destroy-infra && make bootstrap"
     fi
 }
 

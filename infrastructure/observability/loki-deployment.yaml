@@ -25,7 +25,8 @@ spec:
         runAsNonRoot: true
       containers:
       - name: loki
-        image: grafana/loki:latest
+        # Pinned for reproducible local demos; see docs/LOCAL_DEMO_LIMITS.md
+        image: grafana/loki:3.7.11
         args:
           - -config.file=/etc/loki/loki.yaml
         ports:
