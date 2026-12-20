@@ -15,8 +15,9 @@ global:
   kubernetesAPIService: ""
 
   # -- How frequently to scrape metrics.
+  # 15s keeps 1m rate() panels populated in the cluster Metrics dashboard.
   # @section -- Global Settings
-  scrapeInterval: 60s
+  scrapeInterval: 15s
 
   # -- The timeout for scraping metrics.
   # @section -- Global Settings
@@ -80,14 +81,28 @@ clusterMetrics:
   collector: alloy-metrics
 
   node-exporter:
+    # job label expected by the Brownfield System Health dashboard host panels.
     jobLabel: integrations/unix
-  
+    metricsTuning:
+      # Add disk I/O and load-average metrics to the default allow list so the
+      # host disk and load panels are populated in Kubernetes mode.
+      useIntegrationAllowList: true
+
   cadvisor:
-    jobLabel: integrations/unix
-  
+    # job label expected by the Brownfield System Health container panels.
+    jobLabel: integrations/cadvisor
+    # The Compose cAdvisor exporter labels containers with `name`; the
+    # Kubernetes cAdvisor endpoint uses `container`. Copy it so the existing
+    # dashboard panels work unchanged in Kubernetes mode.
+    extraMetricProcessingRules: |
+      rule {
+        source_labels = ["container"]
+        target_label  = "name"
+      }
+
   # kube-state-metrics
-  kubeStateMetrics:
-   jobLabel: integrations/unix
+  kube-state-metrics:
+    jobLabel: integrations/kubernetes/kube-state-metrics
 
   windows-exporter:
     deploy: false
@@ -385,6 +400,131 @@ alloy-metrics:
   # -- Deploy the Alloy instance for collecting metrics.
   # @section -- Collectors - Alloy Metrics
   enabled: true
+
+  # Include the Prometheus destination components so extraConfig below can
+  # remote-write directly to the cluster Prometheus (BRO-197).
+  includeDestinations:
+    - prometheus
+
+  # BRO-197: discover and scrape the in-cluster Graphite stack with Kubernetes
+  # service discovery. Relabel rules set the same `job` labels as the Compose
+  # metrics contract (graphite-rs-stack docs/metrics-contract.md section 2),
+  # so the stack's Grafana dashboards work unchanged in Kubernetes mode.
+  extraConfig: |
+    // --- BRO-197: Graphite stack and platform service discovery ---------------
+    discovery.kubernetes "brownfield_services" {
+      role = "service"
+    }
+
+    discovery.relabel "graphite_stack" {
+      targets = discovery.kubernetes.brownfield_services.targets
+
+      // Keep only the five stack contract endpoints:
+      // ingest:9100, carbon-relay:9110, graphite-api:9112,
+      // graphite-web-exporter:9113, clickhouse:9363.
+      rule {
+        source_labels = ["__meta_kubernetes_service_name", "__meta_kubernetes_service_port_number"]
+        separator     = ";"
+        regex         = "ingest;9100|carbon-relay;9110|graphite-api;9112|graphite-web-exporter;9113|clickhouse;9363"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "ingest"
+        target_label  = "job"
+        replacement   = "go-carbon-rs"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "carbon-relay"
+        target_label  = "job"
+        replacement   = "carbon-relay-rs"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "graphite-api"
+        target_label  = "job"
+        replacement   = "graphite-api-rs"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "graphite-web-exporter"
+        target_label  = "job"
+        replacement   = "graphite-web"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "clickhouse"
+        target_label  = "job"
+        replacement   = "clickhouse"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name", "__meta_kubernetes_service_port_number"]
+        separator     = "/"
+        target_label  = "instance"
+      }
+    }
+
+    prometheus.scrape "graphite_stack" {
+      job_name        = "graphite-stack"
+      scrape_interval = "5s"
+      scrape_timeout  = "4s"
+      targets         = discovery.relabel.graphite_stack.output
+      forward_to      = [prometheus.remote_write.prometheus.receiver]
+    }
+
+    // Platform services in the release namespace: Prometheus and Grafana,
+    // matching the remaining Compose contract job labels.
+    discovery.relabel "platform_services" {
+      targets = discovery.kubernetes.brownfield_services.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name", "__meta_kubernetes_service_port_number"]
+        separator     = ";"
+        regex         = "{{ .Release.Namespace }};prometheus;9090|{{ .Release.Namespace }};grafana;3000"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "prometheus"
+        target_label  = "job"
+        replacement   = "prometheus"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        regex         = "grafana"
+        target_label  = "job"
+        replacement   = "grafana"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name", "__meta_kubernetes_service_port_number"]
+        separator     = "/"
+        target_label  = "instance"
+      }
+    }
+
+    prometheus.scrape "platform_services" {
+      job_name        = "observability-platform"
+      scrape_interval = "15s"
+      scrape_timeout  = "10s"
+      targets         = discovery.relabel.platform_services.output
+      forward_to      = [prometheus.remote_write.prometheus.receiver]
+    }
+
+    // Alloy's own metrics as contract job `alloy` (system-health dashboard).
+    prometheus.exporter.self "alloy" {}
+
+    prometheus.scrape "alloy" {
+      job_name        = "alloy"
+      scrape_interval = "15s"
+      scrape_timeout  = "10s"
+      targets         = prometheus.exporter.self.alloy.targets
+      forward_to      = [prometheus.remote_write.prometheus.receiver]
+    }
 
 
 # An Alloy instance for data sources required to be deployed on a single replica.

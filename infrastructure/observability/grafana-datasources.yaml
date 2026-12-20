@@ -12,14 +12,47 @@ data:
 
     datasources:
       - name: Prometheus
+        uid: prometheus
         type: prometheus
         access: proxy
         url: http://prometheus.monitoring.svc.cluster.local:9090
         isDefault: true
         jsonData:
-          timeInterval: "30s"
+          timeInterval: "5s"
           httpMethod: POST
         editable: true
+
+      # Stack dashboards provisioned from graphite-rs-stack (BRO-197):
+      # Graphite Golden Signals queries the Graphite datasource; Graphite API
+      # and graphite-web run in the `graphite` namespace (G2/G4 GitOps layout).
+      - name: Graphite
+        uid: graphite
+        type: graphite
+        access: proxy
+        url: ${GRAPHITE_DATASOURCE_URL}
+        isDefault: false
+        jsonData:
+          graphiteVersion: "1.1"
+        editable: false
+
+      # ClickHouse Incoming Data dashboard datasource. The Grafana ClickHouse
+      # plugin is preinstalled at startup (GF_PLUGINS_PREINSTALL_SYNC); the
+      # password comes from a local Kubernetes Secret, never from Git.
+      - name: ClickHouse
+        uid: clickhouse
+        type: grafana-clickhouse-datasource
+        access: proxy
+        isDefault: false
+        editable: false
+        jsonData:
+          host: $CLICKHOUSE_GRAFANA_HOST
+          port: ${CLICKHOUSE_GRAFANA_PORT}
+          protocol: http
+          username: ${CLICKHOUSE_GRAFANA_USER}
+          defaultDatabase: graphite
+          defaultTable: metrics
+        secureJsonData:
+          password: ${CLICKHOUSE_GRAFANA_PASSWORD}
 
       - name: Loki
         type: loki

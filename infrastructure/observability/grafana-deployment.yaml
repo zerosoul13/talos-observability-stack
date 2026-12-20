@@ -42,6 +42,32 @@ spec:
           value: "http://localhost:3000"
         - name: GF_PATHS_PROVISIONING
           value: "/etc/grafana/provisioning"
+        # /metrics is scraped by Alloy as contract job `grafana`.
+        - name: GF_METRICS_ENABLED
+          value: "true"
+        # Install the pinned ClickHouse datasource plugin synchronously so
+        # provisioning can load the ClickHouse Incoming Data dashboard. Requires
+        # network access to the Grafana plugin catalog at pod start.
+        - name: GF_PLUGINS_PREINSTALL_SYNC
+          value: "grafana-clickhouse-datasource@4.26.0"
+        - name: GF_PLUGINS_PREINSTALL_AUTO_UPDATE
+          value: "false"
+        # Stack endpoints in the `graphite` namespace (G2/G4 GitOps layout).
+        # Override these values here if the stack is deployed elsewhere.
+        - name: GRAPHITE_DATASOURCE_URL
+          value: "http://graphite-web-exporter.graphite.svc.cluster.local:8000"
+        - name: CLICKHOUSE_GRAFANA_HOST
+          value: "clickhouse.graphite.svc.cluster.local"
+        - name: CLICKHOUSE_GRAFANA_PORT
+          value: "8123"
+        - name: CLICKHOUSE_GRAFANA_USER
+          value: "grafana"
+        - name: CLICKHOUSE_GRAFANA_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-grafana
+              key: password
+              optional: true
         ports:
         - name: http
           containerPort: 3000
@@ -50,10 +76,11 @@ spec:
           httpGet:
             path: /api/health
             port: 3000
-          initialDelaySeconds: 30
+          # Synchronous plugin preinstall can take a few seconds on first boot.
+          initialDelaySeconds: 90
           periodSeconds: 10
           timeoutSeconds: 5
-          failureThreshold: 3
+          failureThreshold: 6
         readinessProbe:
           httpGet:
             path: /api/health
@@ -84,8 +111,14 @@ spec:
         configMap:
           name: grafana-dashboards-config
       - name: dashboards
-        configMap:
-          name: grafana-dashboards
+        # Platform dashboards + the four Graphite stack dashboards generated
+        # from zerosoul13/graphite-rs-stack (BRO-197).
+        projected:
+          sources:
+          - configMap:
+              name: grafana-dashboards
+          - configMap:
+              name: grafana-stack-dashboards
 ---
 apiVersion: v1
 kind: ServiceAccount

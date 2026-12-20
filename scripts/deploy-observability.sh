@@ -171,6 +171,7 @@ deploy_grafana() {
     kubectl apply -f "${INFRA_DIR}/grafana-datasources.yaml"
     kubectl apply -f "${INFRA_DIR}/grafana-dashboards-config.yaml"
     kubectl apply -f "${INFRA_DIR}/grafana-dashboards.yaml"
+    kubectl apply -f "${INFRA_DIR}/grafana-stack-dashboards.yaml"
     kubectl apply -f "${INFRA_DIR}/grafana-deployment.yaml"
     kubectl apply -f "${INFRA_DIR}/grafana-service.yaml"
 

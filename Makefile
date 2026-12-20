@@ -1,4 +1,4 @@
-.PHONY: help check-deps bootstrap verify deploy-infra destroy-infra status kubeconfig clean deploy-observability destroy-observability
+.PHONY: help check-deps bootstrap verify deploy-infra destroy-infra status kubeconfig clean deploy-observability destroy-observability sync-stack-dashboards test-observability verify-stack-observability evidence-stack-observability
 
 # Colors for output
 GREEN := \033[0;32m
@@ -136,6 +136,21 @@ monitoring-status: ## Show status of all monitoring components
 	@echo ""
 	@echo "Alloy Custom Resources:"
 	@kubectl get alloys -n monitoring
+
+sync-stack-dashboards: ## Regenerate grafana-stack-dashboards.yaml from a graphite-rs-stack checkout
+	@chmod +x scripts/sync-stack-dashboards.sh
+	@GRAPHITE_RS_STACK_DIR="$(or $(GRAPHITE_RS_STACK_DIR),$(CURDIR)/../graphite-rs-stack)" ./scripts/sync-stack-dashboards.sh
+
+test-observability: ## Static/render validation for stack observability wiring (no cluster needed)
+	@chmod +x scripts/test-stack-observability.sh
+	@./scripts/test-stack-observability.sh
+
+verify-stack-observability: ## Verify stack scrape targets and dashboards on a live cluster
+	@chmod +x scripts/verify-stack-observability.sh
+	@./scripts/verify-stack-observability.sh
+
+evidence-stack-observability: ## Capture stack dashboard evidence under load (writes reports/k8s-stack-observability-evidence.json)
+	@python3 ./scripts/evidence-stack-observability.py
 
 # Catch-all target for passing arguments to destroy-infra
 %:
