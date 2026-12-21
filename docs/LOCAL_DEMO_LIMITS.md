@@ -33,6 +33,7 @@ Platform images are pinned to explicit tags to avoid `:latest` drift:
 | Prometheus | `prom/prometheus:v3.17.0` | `infrastructure/observability/prometheus-deployment.yaml` |
 | Loki | `grafana/loki:3.7.11` | `infrastructure/observability/loki-deployment.yaml` |
 | Grafana | `grafana/grafana:13.3.3` | `infrastructure/observability/grafana-deployment.yaml` |
+| Grafana ClickHouse datasource plugin | `grafana-clickhouse-datasource@4.26.0` | `infrastructure/observability/grafana-deployment.yaml` (`GF_PLUGINS_PREINSTALL_SYNC`, installed at pod start) |
 | Grafana k8s-monitoring chart | `3.5.5` | `infrastructure/observability/alloy-helm-install.sh` (`ALLOY_CHART_VERSION`) |
 | Alloy Operator chart (dependency) | `0.3.11` | pulled by `k8s-monitoring` `3.5.5` |
 | Alloy Operator image | chart default (`appVersion` of pinned chart) | set by the pinned `alloy-operator` chart |
@@ -103,6 +104,33 @@ Re-running `make bootstrap` is safe:
 make destroy-observability   # removes stack resources (prompts unless --force)
 make destroy-infra           # runs: talosctl cluster destroy --name talos-local
 ```
+
+## Graphite Stack Observability in Kubernetes Mode (BRO-197)
+
+The platform's Alloy operator, Prometheus, and Grafana are the single
+observability layer for the in-cluster Graphite stack (`graphite` namespace);
+the stack's own Prometheus/Grafana/Alloy containers remain Compose-only. See
+[`STACK-OBSERVABILITY.md`](STACK-OBSERVABILITY.md) for the wiring and commands.
+Additional local-demo limits:
+
+- Prometheus only; no Mimir or long-term storage.
+- The Grafana ClickHouse datasource plugin (`4.26.0`) is installed from the
+  Grafana plugin catalog when the Grafana pod starts, so first boot needs
+  network access. Offline hosts need a prebuilt image with the plugin baked in.
+- The ClickHouse Incoming Data dashboard needs the local Kubernetes Secret
+  `clickhouse-grafana` (key `password`) in the `monitoring` namespace and the
+  read-only ClickHouse `grafana` user created by the stack deployment; no
+  credentials are committed to Git.
+- Graphite/ClickHouse datasource URLs assume the stack namespace is `graphite`
+  (the G2/G4 GitOps layout). Update `GRAPHITE_DATASOURCE_URL` and
+  `CLICKHOUSE_GRAFANA_HOST` in `grafana-deployment.yaml` for a different
+  namespace.
+- The Compose host process exporter is not deployed in Kubernetes mode, so the
+  process CPU/RSS panels of `system-health` stay empty; host metrics come from
+  the chart's node-exporter and container metrics from kubelet cAdvisor.
+- Live verification (`scripts/verify-stack-observability.sh`) and load evidence
+  (`scripts/evidence-stack-observability.py`) need a live Talos cluster with
+  the Graphite stack deployed; they cannot run without Docker/Talos tooling.
 
 ## Verification Boundaries
 

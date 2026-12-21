@@ -258,6 +258,18 @@ make destroy-observability  # Destroy observability stack
 make monitoring-status      # Show all monitoring components
 ```
 
+### Graphite Stack Observability (Kubernetes mode, BRO-197)
+```bash
+make sync-stack-dashboards       # Regenerate stack dashboard ConfigMap from graphite-rs-stack
+make test-observability          # Static/render validation (no cluster required)
+make verify-stack-observability  # Verify Alloy discovery, Prometheus targets, Grafana dashboards
+make evidence-stack-observability # Capture dashboard evidence under load (writes reports/)
+```
+See [docs/STACK-OBSERVABILITY.md](docs/STACK-OBSERVABILITY.md) for the Alloy
+service-discovery rules, job label mapping, Grafana datasources/dashboards,
+ClickHouse secret setup, evidence capture, and Kubernetes-mode limits
+(Prometheus only, no stack-local Prometheus/Grafana/Alloy, Compose unchanged).
+
 ### Access Services
 ```bash
 make grafana-dashboard      # Port-forward to Grafana (localhost:3000)
@@ -290,6 +302,7 @@ talos-observability-stack/
 │       ├── prometheus-*.yaml             # Prometheus manifests (pinned image)
 │       ├── loki-*.yaml                   # Loki manifests (pinned image)
 │       ├── grafana-*.yaml                # Grafana manifests (pinned image)
+│       ├── grafana-stack-dashboards.yaml # Graphite stack dashboards (generated, BRO-197)
 │       ├── prometheus-observability.yaml  # ⭐ Demo: Prometheus self-monitoring
 │       ├── loki-observability.yaml        # ⭐ Demo: Loki self-monitoring
 │       └── grafana-observability.yaml     # ⭐ Demo: Grafana self-monitoring
@@ -300,11 +313,17 @@ talos-observability-stack/
 │   ├── destroy-talos-native.sh          # Cluster teardown
 │   ├── deploy-observability.sh          # Stack + self-monitoring deployment
 │   ├── verify-local.sh                  # Readiness/image verification
+│   ├── sync-stack-dashboards.sh         # Regenerate stack dashboard ConfigMap (BRO-197)
+│   ├── check-stack-observability.py     # Static stack observability checks (BRO-197)
+│   ├── test-stack-observability.sh      # Static/render validation (BRO-197)
+│   ├── verify-stack-observability.sh    # Live target/dashboard verification (BRO-197)
+│   ├── evidence-stack-observability.py  # Load + dashboard evidence capture (BRO-197)
 │   ├── destroy-observability.sh         # Stack teardown
 │   └── status-talos.sh                  # Health checks
 ├── docs/                                # Documentation
 │   ├── Architecture.md                  # System design
 │   ├── Observability-Stack.md           # Monitoring details
+│   ├── STACK-OBSERVABILITY.md           # Graphite stack k8s observability (BRO-197)
 │   ├── LOCAL_DEMO_LIMITS.md             # Local-demo constraints and teardown
 │   ├── DEVELOPER_GUIDE.md               # Developer workflows
 │   └── ProductRoadmap.md                # Future features
@@ -459,6 +478,7 @@ If `make check-deps` fails on WSL2, start Docker Desktop (with WSL integration e
 
 - **[Architecture](docs/Architecture.md)** - System design and components
 - **[Observability Stack](docs/Observability-Stack.md)** - Monitoring setup details
+- **[Stack Observability (Kubernetes mode)](docs/STACK-OBSERVABILITY.md)** - Alloy discovery/scrape of the Graphite stack, stack dashboards, load evidence (BRO-197)
 - **[Local Demo Limits](docs/LOCAL_DEMO_LIMITS.md)** - Ephemeral topology, pinned versions, WSL2 notes, teardown
 - **[Developer Guide](docs/DEVELOPER_GUIDE.md)** - Development workflows
 - **[Product Roadmap](docs/ProductRoadmap.md)** - Planned features
