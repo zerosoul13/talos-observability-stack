@@ -33,6 +33,66 @@ port_open() {
     fi
 }
 
+# Talos Docker containers are named "<cluster>-<controlplane|worker>-<index>".
+# Match the full structured name so similar cluster names are not mistaken for
+# this cluster.
+is_cluster_container() {
+    local name=$1
+    local suffix
+
+    case "${name}" in
+        "${CLUSTER_NAME}-controlplane-"*)
+            suffix="${name#"${CLUSTER_NAME}-controlplane-"}"
+            ;;
+        "${CLUSTER_NAME}-worker-"*)
+            suffix="${name#"${CLUSTER_NAME}-worker-"}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    [[ "${suffix}" =~ ^[0-9]+$ ]]
+}
+
+cluster_has_containers() {
+    if ! command -v docker >/dev/null 2>&1; then
+        return 1
+    fi
+
+    local name
+    while IFS= read -r name; do
+        if [ -n "${name}" ] && is_cluster_container "${name}"; then
+            return 0
+        fi
+    done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
+
+    return 1
+}
+
+# `talosctl cluster show` exits 0 even when the cluster does not exist (it prints
+# an empty NODES table). Parse the NODES section instead of trusting exit code.
+talosctl_cluster_has_nodes() {
+    if ! command -v talosctl >/dev/null 2>&1; then
+        return 1
+    fi
+
+    talosctl cluster show --name "${CLUSTER_NAME}" 2>/dev/null | awk '
+        /^NODES:[[:space:]]*$/ { in_nodes = 1; next }
+        in_nodes && $1 == "NAME" { header = 1; next }
+        in_nodes && header && NF > 0 { found = 1 }
+        END { exit(found ? 0 : 1) }
+    '
+}
+
+cluster_exists() {
+    if cluster_has_containers; then
+        return 0
+    fi
+
+    talosctl_cluster_has_nodes
+}
+
 check_docker_containers() {
     log_section "Docker Container Status"
 
@@ -41,18 +101,45 @@ check_docker_containers() {
         return 0
     fi
 
-    local running stopped total
-    running="$( { docker ps --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null || true; } | wc -l | tr -d '[:space:]')"
-    total="$( { docker ps -a --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null || true; } | wc -l | tr -d '[:space:]')"
-    stopped=$(( total - running ))
+    local all_names=()
+    local container_names=()
+    local name
+    mapfile -t all_names < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
+    for name in "${all_names[@]}"; do
+        if [ -n "${name}" ] && is_cluster_container "${name}"; then
+            container_names+=("${name}")
+        fi
+    done
+
+    local running_names=()
+    mapfile -t running_names < <(docker ps --format '{{.Names}}' 2>/dev/null || true)
+
+    local running=0
+    local rname cname
+    for cname in "${container_names[@]}"; do
+        for rname in "${running_names[@]}"; do
+            if [ "${cname}" = "${rname}" ]; then
+                running=$((running + 1))
+                break
+            fi
+        done
+    done
+
+    local total="${#container_names[@]}"
+    local stopped=$(( total - running ))
 
     if [ "${total}" -eq 0 ]; then
         log_warn "No Docker containers found for cluster '${CLUSTER_NAME}'"
         return 0
     fi
 
-    docker ps -a --filter "name=${CLUSTER_NAME}" \
-        --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || true
+    echo -e "  ${GREEN}✓${NC} Containers for '${CLUSTER_NAME}':"
+    echo
+    docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null | \
+        awk -F '\t' -v c="${CLUSTER_NAME}" '
+            NR == 1 { print; next }
+            $1 ~ ("^" c "-(controlplane|worker)-[0-9]+$") { print }
+        ' || true
 
     echo
     echo "Summary: ${running} running, ${stopped} stopped (${total} total)"
@@ -83,8 +170,8 @@ check_talos_health() {
         return 0
     fi
 
-    if ! talosctl cluster show --name "${CLUSTER_NAME}" >/dev/null 2>&1; then
-        log_warn "Cluster '${CLUSTER_NAME}' not found by talosctl"
+    if ! cluster_exists; then
+        log_warn "Cluster '${CLUSTER_NAME}' not found (no matching Docker containers or Talos nodes)"
         return 0
     fi
 
@@ -137,8 +224,15 @@ check_resource_usage() {
         return 0
     fi
 
+    local all_names=()
     local containers=()
-    mapfile -t containers < <(docker ps --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null || true)
+    local name
+    mapfile -t all_names < <(docker ps --format '{{.Names}}' 2>/dev/null || true)
+    for name in "${all_names[@]}"; do
+        if [ -n "${name}" ] && is_cluster_container "${name}"; then
+            containers+=("${name}")
+        fi
+    done
 
     if [ "${#containers[@]}" -eq 0 ]; then
         log_warn "No running containers matched '${CLUSTER_NAME}'"

@@ -83,7 +83,7 @@ make verify
 `make bootstrap` runs:
 
 1. `scripts/check-deps.sh` — verifies `docker` + daemon, `kubectl`, `helm`, `talosctl`, `jq`.
-2. `scripts/deploy-talos-native.sh` — creates the `talos-local` cluster (`talosctl cluster create --kubernetes-version 1.31.1 --workers 1 --controlplanes 1 --wait`) or reuses an existing healthy cluster; selects context `admin@talos-local` and waits for nodes to be Ready.
+2. `scripts/deploy-talos-native.sh` — detects cluster state from matching Docker containers (or a non-empty `NODES` table from `talosctl cluster show`); creates the `talos-local` cluster (`talosctl cluster create --kubernetes-version 1.31.1 --workers 1 --controlplanes 1 --wait`); reuses an existing cluster only when its API answers a health check, and destroys/recreates it when containers exist but the API is unreachable; always re-exports kubeconfig with `talosctl --context talos-local kubeconfig --force`, selects context `admin@talos-local`, and waits for nodes to be Ready.
 3. `scripts/deploy-observability.sh` — applies the `monitoring` namespace and Prometheus/Loki/Grafana manifests, installs/upgrades the Alloy operator chart with `helm upgrade --install`, waits for pods and Alloy custom resources, and applies the three self-monitoring Alloy collectors.
 4. `scripts/verify-local.sh` — checks node readiness, workload rollouts, absence of `:latest` platform images, Helm release, Alloy operator pod, and Alloy CR readiness.
 
@@ -91,7 +91,7 @@ make verify
 
 Re-running `make bootstrap` is safe:
 
-- Existing `talos-local` cluster is reused when healthy; it is not recreated or destroyed.
+- Existing `talos-local` cluster is reused only when healthy (its API answers); stale or unreachable clusters are destroyed and recreated.
 - Kubernetes manifests use `kubectl apply`; ready deployments are skipped.
 - Alloy uses `helm upgrade --install` (same chart version and values file); Helm repository add is skipped when already present.
 - Alloy self-monitoring resources are re-applied idempotently.
@@ -101,7 +101,7 @@ Re-running `make bootstrap` is safe:
 
 ```bash
 make destroy-observability   # removes stack resources (prompts unless --force)
-make destroy-infra           # runs: talosctl cluster destroy --name talos-local
+make destroy-infra           # destroys the cluster (if present) and cleans stale kubeconfig/talosconfig entries
 ```
 
 ## Verification Boundaries
