@@ -1,0 +1,49 @@
+# Child Application: Talos platform observability stack.
+#
+# Syncs infrastructure/observability from `main` into the `monitoring`
+# namespace. The directory holds plain Kubernetes manifests plus two Helm
+# values files (`alloy-values.yaml`, `kube-state-metrics-values.yaml`) and a
+# Helm install script; `directory.exclude: "*-values.yaml"` keeps Argo CD from
+# parsing the values files as manifests, and non-YAML files are ignored.
+#
+# Prerequisite: run the default `make bootstrap` first so the Grafana Alloy
+# operator (and its `Alloy` CRDs) exists; this Application includes the three
+# Alloy custom resources from infrastructure/observability.
+#
+# Sync wave 0: reconciled before the Graphite stack Application (wave 1).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-observability
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  labels:
+    app.kubernetes.io/part-of: talos-gitops
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/zerosoul13/talos-observability-stack.git
+    targetRevision: main
+    path: infrastructure/observability
+    directory:
+      recurse: false
+      exclude: "*-values.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

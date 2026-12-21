@@ -1,0 +1,30 @@
+# AppProject for the Talos observability platform (this repository).
+#
+# Allows only this repository and only the `monitoring` namespace, plus the
+# two cluster-scoped RBAC objects that infrastructure/observability ships for
+# Prometheus. Sync wave -1: created before the Applications that reference it.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    app.kubernetes.io/part-of: talos-gitops
+spec:
+  description: Talos observability platform managed from talos-observability-stack
+  sourceRepos:
+    - https://github.com/zerosoul13/talos-observability-stack.git
+    - https://github.com/zerosoul13/talos-observability-stack
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+  clusterResourceWhitelist:
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"

@@ -1,0 +1,47 @@
+# Child Application: opt-in Graphite stack (graphite-rs-stack).
+#
+# Contract with G4 (Kubernetes packaging) and G3 (image digest propagation):
+#   repo: graphite-rs-stack, revision main
+#   path: deploy/k8s/overlays/local (G4 GitOps overlay over deploy/k8s/base)
+#   namespace: graphite
+# Image digest updates committed under deploy/ on `main` are picked up by
+# automated sync + self-heal. G4's deploy/ manifests expect a pre-created
+# `graphite-secrets` Secret in namespace `graphite` (see
+# graphite-rs-stack docs/k8s.md); Argo CD does not create that Secret.
+#
+# Sync wave 1: reconciled after the platform observability stack (wave 0).
+# The existing Podman/Docker Compose deployment remains the default and is
+# untouched by this path.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: graphite-stack
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  labels:
+    app.kubernetes.io/part-of: talos-gitops
+spec:
+  project: graphite
+  source:
+    repoURL: https://github.com/zerosoul13/graphite-rs-stack.git
+    targetRevision: main
+    path: deploy/k8s/overlays/local
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: graphite
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

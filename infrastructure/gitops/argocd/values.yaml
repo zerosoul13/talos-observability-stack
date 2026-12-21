@@ -1,0 +1,45 @@
+# Helm values for the pinned local-demo Argo CD install.
+#
+# Chart: argo-cd 10.20.12 (https://argoproj.github.io/argo-helm), which ships
+# Argo CD v3.6.6. scripts/bootstrap-argocd.sh pins this chart version.
+#
+# Local demo only: ClusterIP service, plain HTTP (no TLS), no ingress, no SSO,
+# no HA. Access is through `kubectl port-forward`; see docs/GITOPS.md.
+
+global:
+  domain: argocd.local
+
+crds:
+  install: true
+
+configs:
+  # Argo CD polls Git on this interval. 30s (plus <=10s jitter) keeps the
+  # local auto-sync proof quick while avoiding a repo-server hot loop.
+  cm:
+    timeout.reconciliation: 30s
+    timeout.reconciliation.jitter: 10s
+    # Match the documented port-forward URL (plain HTTP on localhost:8080).
+    url: http://localhost:8080
+  params:
+    # Serve plain HTTP on the Argo CD server service so the documented
+    # `kubectl -n argocd port-forward svc/argocd-server 8080:80` works
+    # without TLS certificates for a local demo.
+    server.insecure: "true"
+
+# Keep the local footprint small: no Dex SSO and no notifications controller.
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+server:
+  replicas: 1
+  service:
+    type: ClusterIP
+
+controller:
+  replicas: 1
+
+repoServer:
+  replicas: 1

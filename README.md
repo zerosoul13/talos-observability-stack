@@ -524,3 +524,32 @@ make grafana-dashboard
 ```
 
 Happy monitoring! 🎉
+
+## 🔁 GitOps with Argo CD (opt-in)
+
+The local demo cluster can optionally run an Argo CD GitOps loop: pinned Argo CD
+(chart `10.20.12` / Argo CD `v3.6.6`), a root app-of-apps with automated sync,
+prune, self-heal, and sync waves, plus AppProjects for the platform and the
+Graphite stack. It is an additional opt-in path — the default Talos bootstrap
+and the Podman/Docker Compose deployment in `graphite-rs-stack` are unchanged.
+
+```bash
+make bootstrap            # existing default Talos cluster + observability + Alloy
+make gitops-bootstrap     # opt-in: install pinned Argo CD + apply root app-of-apps
+make argocd-port-forward  # UI at http://localhost:8080 (admin / argocd-initial-admin-secret)
+make gitops-verify
+make gitops-prove         # acceptance: pushes + reverts a marker on main and proves auto-sync
+```
+
+Argo CD UI access (local demo, plain HTTP):
+
+```bash
+kubectl -n argocd port-forward svc/argocd-server 8080:80
+# open http://localhost:8080, username admin
+kubectl -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+See **[docs/GITOPS.md](docs/GITOPS.md)** for the repository layout, app
+projects, sync-wave order, acceptance proof, and teardown. Manifest layout lives
+in [`infrastructure/gitops/`](infrastructure/gitops/README.md).

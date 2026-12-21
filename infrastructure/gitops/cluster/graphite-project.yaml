@@ -1,0 +1,33 @@
+# AppProject for the opt-in Graphite stack deployment (graphite-rs-stack).
+#
+# Allows only the graphite-rs-stack repository and only the
+# `graphite` namespace (declared by the stack's namespace manifest
+# and created by the child Application's CreateNamespace=true).
+# Sync wave -1: created before the Applications that reference it.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: graphite
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    app.kubernetes.io/part-of: talos-gitops
+spec:
+  description: Graphite stack (graphite-rs-stack) opt-in Kubernetes deployment
+  sourceRepos:
+    - https://github.com/zerosoul13/graphite-rs-stack.git
+    - https://github.com/zerosoul13/graphite-rs-stack
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: graphite
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"
