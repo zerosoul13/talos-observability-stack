@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-set -e
+set -euo pipefail
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -12,6 +12,7 @@ NC='\033[0m' # No Color
 # Script directory
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 INFRA_DIR="${SCRIPT_DIR}/../infrastructure/observability"
+NAMESPACE="${MONITORING_NAMESPACE:-monitoring}"
 
 # Helper functions
 log_info() {
@@ -32,23 +33,64 @@ log_step() {
     echo -e "${BLUE}===================================================${NC}\n"
 }
 
+require_command() {
+    local cmd=$1
+    local hint=$2
+    if ! command -v "${cmd}" >/dev/null 2>&1; then
+        log_error "${cmd} is not installed. ${hint}"
+        exit 1
+    fi
+}
+
+wait_for_rollout() {
+    local deployment=$1
+    local timeout=${2:-180}
+
+    log_info "Waiting for deployment/${deployment} rollout..."
+    if ! kubectl rollout status "deployment/${deployment}" -n "${NAMESPACE}" --timeout="${timeout}s"; then
+        log_error "Deployment/${deployment} did not roll out within ${timeout} seconds"
+        log_info "Pod status:"
+        kubectl get pods -n "${NAMESPACE}" -l "app=${deployment}" || true
+        log_info "Pod logs:"
+        kubectl logs -n "${NAMESPACE}" -l "app=${deployment}" --tail=50 || true
+        return 1
+    fi
+    log_info "Deployment/${deployment} is ready!"
+}
+
 wait_for_pods() {
     local namespace=$1
     local label=$2
     local timeout=${3:-300}
+    local deadline=$(( SECONDS + timeout ))
 
     log_info "Waiting for pods with label '$label' in namespace '$namespace' to be ready..."
 
-    if kubectl wait --for=condition=ready pod \
+    # kubectl apply returns before controllers create pods; wait for the pods to exist first.
+    while ! kubectl get pods -n "$namespace" -l "$label" --no-headers 2>/dev/null | grep -q .; do
+        if [ "${SECONDS}" -ge "${deadline}" ]; then
+            log_error "No pods with label '$label' appeared in namespace '$namespace' within ${timeout} seconds"
+            kubectl get pods -n "$namespace" -o wide || true
+            return 1
+        fi
+        sleep 2
+    done
+
+    local remaining=$(( deadline - SECONDS ))
+    if [ "${remaining}" -lt 1 ]; then
+        remaining=1
+    fi
+
+    if kubectl wait --for=condition=Ready pod \
         -l "$label" \
         -n "$namespace" \
-        --timeout="${timeout}s" 2>/dev/null; then
+        --timeout="${remaining}s"; then
         log_info "Pods are ready!"
         return 0
     else
         log_error "Pods failed to become ready within ${timeout} seconds"
         log_info "Pod status:"
-        kubectl get pods -n "$namespace" -l "$label"
+        kubectl get pods -n "$namespace" -l "$label" || true
         log_info "Pod logs:"
         kubectl logs -n "$namespace" -l "$label" --tail=50 || true
         return 1
@@ -74,21 +116,21 @@ check_cluster() {
 create_namespace() {
     log_step "Step 2: Creating monitoring namespace"
 
-    if kubectl get namespace monitoring &>/dev/null; then
-        log_info "Namespace 'monitoring' already exists"
+    if kubectl get namespace "${NAMESPACE}" &>/dev/null; then
+        log_info "Namespace '${NAMESPACE}' already exists"
         # Ensure PodSecurity labels are set for ephemeral cluster
-        kubectl label namespace monitoring pod-security.kubernetes.io/enforce=privileged --overwrite
-        kubectl label namespace monitoring pod-security.kubernetes.io/audit=privileged --overwrite
-        kubectl label namespace monitoring pod-security.kubernetes.io/warn=privileged --overwrite
+        kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/enforce=privileged --overwrite
+        kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/audit=privileged --overwrite
+        kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/warn=privileged --overwrite
         log_info "Updated PodSecurity labels for ephemeral cluster usage"
     else
-        log_info "Creating namespace 'monitoring'..."
-        kubectl create namespace monitoring
-        kubectl label namespace monitoring name=monitoring
+        log_info "Creating namespace '${NAMESPACE}'..."
+        kubectl create namespace "${NAMESPACE}"
+        kubectl label namespace "${NAMESPACE}" name="${NAMESPACE}"
         # Set privileged PodSecurity for ephemeral cluster (node-exporter needs host access)
-        kubectl label namespace monitoring pod-security.kubernetes.io/enforce=privileged
-        kubectl label namespace monitoring pod-security.kubernetes.io/audit=privileged
-        kubectl label namespace monitoring pod-security.kubernetes.io/warn=privileged
+        kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/enforce=privileged
+        kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/audit=privileged
+        kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/warn=privileged
         log_info "Namespace created successfully with privileged PodSecurity (ephemeral cluster)"
     fi
 }
@@ -97,79 +139,80 @@ create_namespace() {
 deploy_prometheus() {
     log_step "Step 3: Deploying Prometheus"
 
-    if kubectl get deployment prometheus -n monitoring &>/dev/null && \
-       kubectl get deployment prometheus -n monitoring -o jsonpath='{.status.readyReplicas}' | grep -q "1"; then
-        log_info "Prometheus deployment already exists and is ready, skipping deployment."
-    else
-        log_info "Applying Prometheus manifests..."
-        kubectl apply -f "${INFRA_DIR}/prometheus-config.yaml"
-        kubectl apply -f "${INFRA_DIR}/prometheus-deployment.yaml"
-        kubectl apply -f "${INFRA_DIR}/prometheus-service.yaml"
+    log_info "Applying Prometheus manifests..."
+    kubectl apply -f "${INFRA_DIR}/prometheus-config.yaml"
+    kubectl apply -f "${INFRA_DIR}/prometheus-deployment.yaml"
+    kubectl apply -f "${INFRA_DIR}/prometheus-service.yaml"
 
-        wait_for_pods "monitoring" "app=prometheus" 180
+    wait_for_rollout prometheus 180
 
-        log_info "Prometheus deployed successfully!"
-    fi
+    log_info "Prometheus deployed successfully!"
 }
 
 # Deploy Loki
 deploy_loki() {
     log_step "Step 4: Deploying Loki"
 
-    if kubectl get deployment loki -n monitoring &>/dev/null && \
-       kubectl get deployment loki -n monitoring -o jsonpath='{.status.readyReplicas}' | grep -q "1"; then
-        log_info "Loki deployment already exists and is ready, skipping deployment."
-    else
-        log_info "Applying Loki manifests..."
-        kubectl apply -f "${INFRA_DIR}/loki-config.yaml"
-        kubectl apply -f "${INFRA_DIR}/loki-deployment.yaml"
-        kubectl apply -f "${INFRA_DIR}/loki-service.yaml"
+    log_info "Applying Loki manifests..."
+    kubectl apply -f "${INFRA_DIR}/loki-config.yaml"
+    kubectl apply -f "${INFRA_DIR}/loki-deployment.yaml"
+    kubectl apply -f "${INFRA_DIR}/loki-service.yaml"
 
-        wait_for_pods "monitoring" "app=loki" 180
+    wait_for_rollout loki 180
 
-        log_info "Loki deployed successfully!"
-    fi
+    log_info "Loki deployed successfully!"
 }
 
 # Deploy Grafana
 deploy_grafana() {
     log_step "Step 5: Deploying Grafana"
 
-    if kubectl get deployment grafana -n monitoring &>/dev/null && \
-       kubectl get deployment grafana -n monitoring -o jsonpath='{.status.readyReplicas}' | grep -q "1"; then
-        log_info "Grafana deployment already exists and is ready, skipping deployment."
-    else
-        log_info "Applying Grafana manifests..."
-        kubectl apply -f "${INFRA_DIR}/grafana-datasources.yaml"
-        kubectl apply -f "${INFRA_DIR}/grafana-dashboards-config.yaml"
-        kubectl apply -f "${INFRA_DIR}/grafana-dashboards.yaml"
-        kubectl apply -f "${INFRA_DIR}/grafana-deployment.yaml"
-        kubectl apply -f "${INFRA_DIR}/grafana-service.yaml"
+    log_info "Applying Grafana manifests..."
+    kubectl apply -f "${INFRA_DIR}/grafana-datasources.yaml"
+    kubectl apply -f "${INFRA_DIR}/grafana-dashboards-config.yaml"
+    kubectl apply -f "${INFRA_DIR}/grafana-dashboards.yaml"
+    kubectl apply -f "${INFRA_DIR}/grafana-deployment.yaml"
+    kubectl apply -f "${INFRA_DIR}/grafana-service.yaml"
 
-        wait_for_pods "monitoring" "app=grafana" 180
+    wait_for_rollout grafana 180
 
-        log_info "Grafana deployed successfully!"
+    log_info "Grafana deployed successfully!"
+}
+
+# Count Ready Alloy custom resources; optional name regex filter as $1.
+count_ready_alloys() {
+    local filter="${1:-}"
+    local json
+    if ! json="$(kubectl get alloys -n "${NAMESPACE}" -o json 2>/dev/null)"; then
+        echo 0
+        return
     fi
+    if [ -n "${filter}" ]; then
+        jq -r --arg re "${filter}" '[.items[] | select(.metadata.name | test($re)) | select(.status.conditions[]? | select(.type=="Ready" and .status=="True"))] | length' <<<"${json}" 2>/dev/null || echo 0
+    else
+        jq -r '[.items[] | select(.status.conditions[]? | select(.type=="Ready" and .status=="True"))] | length' <<<"${json}" 2>/dev/null || echo 0
+    fi
+}
+
+count_alloys() {
+    local json
+    if ! json="$(kubectl get alloys -n "${NAMESPACE}" -o json 2>/dev/null)"; then
+        echo 0
+        return
+    fi
+    jq -r '.items | length' <<<"${json}" 2>/dev/null || echo 0
 }
 
 # Deploy Grafana Alloy
 deploy_alloy() {
     log_step "Step 6: Deploying Grafana Alloy"
 
-    # Check if Helm is installed
-    if ! command -v helm &>/dev/null; then
-        log_error "Helm is not installed. Please install Helm first:"
-        log_info "  https://helm.sh/docs/intro/install/"
-        exit 1
-    fi
-
-    log_info "Installing Grafana Alloy via Helm..."
+    log_info "Running Alloy Helm installer..."
     chmod +x "${INFRA_DIR}/alloy-helm-install.sh"
     "${INFRA_DIR}/alloy-helm-install.sh"
 
     # Wait for Alloy Operator to be ready
-    sleep 5
-    wait_for_pods "monitoring" "app.kubernetes.io/name=alloy-operator" 180
+    wait_for_pods "${NAMESPACE}" "app.kubernetes.io/name=alloy-operator" 180
 
     # Wait for Alloy instances to be created and ready
     log_info "Waiting for Alloy instances to be created..."
@@ -177,17 +220,17 @@ deploy_alloy() {
 
     log_info "Checking Alloy instance status..."
     for i in {1..30}; do
-        READY_COUNT=$(kubectl get alloys -n monitoring -o json 2>/dev/null | jq -r '[.items[] | select(.status.conditions[]? | select(.type=="Ready" and .status=="True"))] | length' 2>/dev/null || echo "0")
-        TOTAL_COUNT=$(kubectl get alloys -n monitoring --no-headers 2>/dev/null | wc -l)
+        READY_COUNT="$(count_ready_alloys | tr -d '[:space:]')"
+        TOTAL_COUNT="$(count_alloys | tr -d '[:space:]')"
 
-        if [ "$READY_COUNT" -ge 3 ] && [ "$TOTAL_COUNT" -ge 3 ]; then
+        if [ "${READY_COUNT}" -ge 3 ] && [ "${TOTAL_COUNT}" -ge 3 ]; then
             log_info "All Alloy instances are ready!"
             break
         fi
 
-        if [ $i -eq 30 ]; then
+        if [ "${i}" -eq 30 ]; then
             log_warn "Timeout waiting for all Alloy instances, but continuing..."
-            kubectl get alloys -n monitoring 2>/dev/null || true
+            kubectl get alloys -n "${NAMESPACE}" 2>/dev/null || true
         fi
 
         sleep 2
@@ -219,16 +262,16 @@ deploy_standalone_monitoring() {
     log_info "Waiting for standalone monitoring instances to be ready..."
 
     for i in {1..20}; do
-        STANDALONE_READY=$(kubectl get alloys -n monitoring -o json 2>/dev/null | jq -r '[.items[] | select(.metadata.name | test("prometheus-observability|loki-exporter|grafana-exporter")) | select(.status.conditions[]? | select(.type=="Ready" and .status=="True"))] | length' 2>/dev/null || echo "0")
+        STANDALONE_READY="$(count_ready_alloys "prometheus-observability|loki-exporter|grafana-exporter" | tr -d '[:space:]')"
 
-        if [ "$STANDALONE_READY" -ge 3 ]; then
+        if [ "${STANDALONE_READY}" -ge 3 ]; then
             log_info "All standalone monitoring instances are ready!"
             break
         fi
 
-        if [ $i -eq 20 ]; then
+        if [ "${i}" -eq 20 ]; then
             log_info "Standalone monitoring instances deployed (some may still be initializing)"
-            kubectl get alloys -n monitoring | grep -E "(prometheus-observability|loki-exporter|grafana-exporter)" || true
+            kubectl get alloys -n "${NAMESPACE}" | grep -E "(prometheus-observability|loki-exporter|grafana-exporter)" || true
         fi
 
         sleep 3
@@ -246,21 +289,18 @@ verify_deployment() {
     echo ""
 
     log_info "Pods in monitoring namespace:"
-    kubectl get pods -n monitoring -o wide
+    kubectl get pods -n "${NAMESPACE}" -o wide
     echo ""
 
     log_info "Services in monitoring namespace:"
-    kubectl get svc -n monitoring
-    echo ""
-
-    log_info "PersistentVolumeClaims in monitoring namespace:"
-    kubectl get pvc -n monitoring
+    kubectl get svc -n "${NAMESPACE}"
     echo ""
 
     # Check if all pods are running
-    local failed_pods=$(kubectl get pods -n monitoring --no-headers | grep -v "Running\|Completed" | wc -l)
+    local failed_pods
+    failed_pods="$(kubectl get pods -n "${NAMESPACE}" --no-headers 2>/dev/null | { grep -v "Running\|Completed" || true; } | wc -l)"
 
-    if [ "$failed_pods" -gt 0 ]; then
+    if [ "${failed_pods}" -gt 0 ]; then
         log_warn "Some pods are not in Running state"
         log_info "Run 'kubectl get pods -n monitoring' to check pod status"
         log_info "Run 'kubectl logs -n monitoring <pod-name>' to view logs"
@@ -306,6 +346,7 @@ show_access_info() {
 
     echo -e "${BLUE}⚡ Quick Commands:${NC}"
     echo -e "━━━━━━━━━━━━━━━━━━━\n"
+    echo -e "  Verify deployment:    ${YELLOW}make verify${NC}"
     echo -e "  View all components:  ${YELLOW}make monitoring-status${NC}"
     echo -e "  View Prometheus logs: ${YELLOW}make logs-prometheus${NC}"
     echo -e "  View Loki logs:       ${YELLOW}make logs-loki${NC}"
@@ -325,6 +366,10 @@ main() {
     log_info "Starting observability stack deployment..."
     log_info "This will deploy: Prometheus, Loki, Grafana, and Grafana Alloy"
     echo ""
+
+    require_command kubectl "Install kubectl: https://kubernetes.io/docs/tasks/tools/"
+    require_command helm "Install Helm: https://helm.sh/docs/intro/install/"
+    require_command jq "Install jq: https://jqlang.org/download/"
 
     check_cluster
     create_namespace

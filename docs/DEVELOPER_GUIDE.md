@@ -1,5 +1,7 @@
 # Developer Guide - Local Kubernetes Platform
 
+> **Current repo scope:** the shipped, working local-demo path in this repository is `make bootstrap` (Talos local cluster + Prometheus/Loki/Grafana + Grafana Alloy) followed by `make verify`. Some workflow sections below (Traefik ingress, ArgoCD, `applications/sample-app`, `make deploy-traefik`/`endpoints`) describe roadmap or external add-ons that are not present in this repository yet. See [Local Demo Limits](LOCAL_DEMO_LIMITS.md).
+
 **Stop wasting time waiting for CI/CD pipelines. Test locally in 30 seconds, not 30 minutes.**
 
 ---
@@ -46,10 +48,11 @@ Find Bug → Iterate
 ### 1. Prerequisites
 
 You need these tools installed:
-- Docker Desktop (or Docker Engine)
+- Docker Desktop (or Docker Engine), with the daemon running
 - kubectl
 - helm
 - talosctl
+- jq
 
 **Check if you have everything**:
 ```bash
@@ -59,10 +62,13 @@ make check-deps
 ### 2. Deploy the Platform (One Command)
 
 ```bash
-# This takes 3-5 minutes on first run
+# Idempotent clean-host flow (3-5 minutes first run): cluster -> observability -> Alloy
+make bootstrap
+
+# Or run the steps individually:
 make deploy-infra
-make deploy-traefik
 make deploy-observability
+make verify
 ```
 
 ### 3. Configure DNS

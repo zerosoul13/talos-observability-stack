@@ -1,6 +1,8 @@
 # Talos Grafana Alloy Platform
 
-**A production-ready Grafana Alloy testing platform on Talos Linux with self-monitoring observability stack.**
+**A local-demo Grafana Alloy testing platform on Talos Linux with a self-monitoring observability stack.**
+
+> **Local demo only:** this stack is an ephemeral single-node-class lab for exercising the Grafana Alloy Operator and a Prometheus/Loki/Grafana stack. It is not hardened or sized for production. See [Local demo limits](docs/LOCAL_DEMO_LIMITS.md) before relying on it.
 
 ## 🎯 What is This?
 
@@ -12,7 +14,7 @@ A complete, ready-to-go **Grafana Alloy** platform that allows you to test and e
 
 ✅ **Self-Monitoring Demo** - Custom Alloy collectors monitoring the observability stack itself  
 
-✅ **Production-Ready** - Talos Linux + Kubernetes v1.31.1  
+✅ **Reproducible Local Cluster** - Talos Linux + Kubernetes v1.31.1 (1 controlplane + 1 worker in Docker)
 
 ✅ **Zero Complexity** - No ingress setup, no DNS hacks, just pure Alloy power  
 
@@ -22,24 +24,44 @@ A complete, ready-to-go **Grafana Alloy** platform that allows you to test and e
 
 ### Prerequisites
 
-- **Docker Desktop or Docker Engine** (20.10+)
+- **Docker Desktop or Docker Engine** (20.10+) — on WSL2, Docker Desktop WSL integration or Docker Engine inside WSL2
 - **kubectl** (1.28+)
 - **helm** (3.12+)
 - **talosctl** - Install with: `curl -sL https://talos.dev/install | sh`
+- **jq** (used by deployment readiness checks)
+- **make** (optional; the scripts under `scripts/` can also be run directly)
 
-**System Requirements:**
+**System Requirements (allocated to Docker/WSL2):**
 - Minimum: 8GB RAM, 4 CPU cores
 - Recommended: 16GB RAM, 8 CPU cores
 
-### Deploy in 2 Commands
+On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=8GB` and `processors=4`) and that the Docker daemon is reachable from the WSL distro (`docker info`).
+
+### Deploy in One Command (Idempotent)
 
 ```bash
-# 1. Deploy Talos cluster (3-5 minutes)
-make deploy-infra
-
-# 2. Deploy observability stack with Alloy (2-3 minutes)
-make deploy-observability
+# Check dependencies -> create/reuse Talos cluster -> deploy observability stack
+# -> install Alloy operator + collectors -> verify readiness
+make bootstrap
 ```
+
+`make bootstrap` is safe to re-run: an existing `talos-local` cluster is reused, Kubernetes manifests are applied idempotently, and the Helm release is installed or upgraded with `helm upgrade --install`. The individual steps remain available:
+
+```bash
+make check-deps             # Verify host tools and Docker daemon
+make deploy-infra           # Create or reuse the Talos cluster (3-5 minutes first time)
+make deploy-observability   # Deploy Prometheus, Loki, Grafana, and Grafana Alloy
+make verify                 # Check nodes, workloads, pinned images, and Alloy CR readiness
+```
+
+### Pinned Platform Images
+
+| Component | Image | Where |
+|-----------|-------|-------|
+| Prometheus | `prom/prometheus:v3.17.0` | `infrastructure/observability/prometheus-deployment.yaml` |
+| Loki | `grafana/loki:3.7.11` | `infrastructure/observability/loki-deployment.yaml` |
+| Grafana | `grafana/grafana:13.3.3` | `infrastructure/observability/grafana-deployment.yaml` |
+| Alloy / k8s-monitoring chart | `k8s-monitoring` `3.5.5` (includes `alloy-operator` `0.3.11` and chart-pinned images) | `infrastructure/observability/alloy-helm-install.sh` |
 
 ### Access Your Stack
 
@@ -55,6 +77,10 @@ make prometheus-ui
 ```
 
 That's it! You now have a complete Alloy platform with self-monitoring running.
+
+### Local Demo Limits
+
+This cluster is intended for local demos and Alloy testing only: 1 controlplane + 1 worker, ephemeral `emptyDir` storage for Prometheus/Loki/Grafana (data is lost on pod restart), privileged PodSecurity in the `monitoring` namespace, default `admin / admin` credentials, no ingress/TLS, and no high availability. The full list, WSL2 notes, and teardown steps are in [docs/LOCAL_DEMO_LIMITS.md](docs/LOCAL_DEMO_LIMITS.md).
 
 ## 🎨 Architecture
 
@@ -214,16 +240,20 @@ kubectl get alloy prometheus-observability -n monitoring \
 
 ### Cluster Management
 ```bash
-make deploy-infra           # Deploy Talos cluster
+make bootstrap              # Idempotent clean-host flow (deps -> cluster -> stack -> verify)
+make check-deps             # Check host tools and Docker daemon
+make deploy-infra           # Create or reuse Talos cluster
 make destroy-infra          # Destroy Talos cluster
 make status                 # Show cluster status
 make health                 # Check cluster health
+make verify                 # Verify stack, pinned images, and Alloy readiness
 make restart                # Destroy and redeploy cluster
 ```
 
 ### Observability Stack
 ```bash
-make deploy-observability   # Deploy full stack + self-monitoring
+make deploy-observability   # Deploy/refresh full stack + self-monitoring (idempotent)
+make verify                 # Verify workloads, pinned images, and Alloy CRs
 make destroy-observability  # Destroy observability stack
 make monitoring-status      # Show all monitoring components
 ```
@@ -252,26 +282,30 @@ make events                 # Recent cluster events
 ## 📁 Project Structure
 
 ```
-talos/
+talos-observability-stack/
 ├── infrastructure/
 │   └── observability/                    # All observability configs
 │       ├── alloy-values.yaml             # Main Alloy Helm values
-│       ├── alloy-helm-install.sh         # Alloy deployment script
-│       ├── prometheus-*.yaml             # Prometheus manifests
-│       ├── loki-*.yaml                   # Loki manifests
-│       ├── grafana-*.yaml                # Grafana manifests
+│       ├── alloy-helm-install.sh         # Alloy deployment script (path-safe)
+│       ├── prometheus-*.yaml             # Prometheus manifests (pinned image)
+│       ├── loki-*.yaml                   # Loki manifests (pinned image)
+│       ├── grafana-*.yaml                # Grafana manifests (pinned image)
 │       ├── prometheus-observability.yaml  # ⭐ Demo: Prometheus self-monitoring
 │       ├── loki-observability.yaml        # ⭐ Demo: Loki self-monitoring
 │       └── grafana-observability.yaml     # ⭐ Demo: Grafana self-monitoring
 ├── scripts/
-│   ├── deploy-talos-native.sh           # Cluster deployment
+│   ├── bootstrap-local.sh               # One-command idempotent clean-host bootstrap
+│   ├── check-deps.sh                    # Host dependency checks
+│   ├── deploy-talos-native.sh           # Cluster create/reuse
 │   ├── destroy-talos-native.sh          # Cluster teardown
 │   ├── deploy-observability.sh          # Stack + self-monitoring deployment
+│   ├── verify-local.sh                  # Readiness/image verification
 │   ├── destroy-observability.sh         # Stack teardown
 │   └── status-talos.sh                  # Health checks
 ├── docs/                                # Documentation
 │   ├── Architecture.md                  # System design
 │   ├── Observability-Stack.md           # Monitoring details
+│   ├── LOCAL_DEMO_LIMITS.md             # Local-demo constraints and teardown
 │   ├── DEVELOPER_GUIDE.md               # Developer workflows
 │   └── ProductRoadmap.md                # Future features
 ├── Makefile                             # Convenience commands
@@ -361,9 +395,9 @@ vim infrastructure/observability/alloy-values.yaml
 
 Redeploy:
 ```bash
-make destroy-observability
 make deploy-observability
 ```
+This re-applies Kubernetes manifests and runs `helm upgrade --install` for Alloy, so no destructive teardown is required.
 
 ## 🐛 Troubleshooting
 
@@ -405,10 +439,27 @@ kubectl get namespace monitoring -o yaml | grep pod-security
 # If not, the deployment script will fix this automatically
 ```
 
+### Re-running or clean-host failures
+
+```bash
+# Safe to re-run: reuses the cluster and upgrades releases in place
+make bootstrap
+
+# If the cluster is unhealthy, recreate it, then re-run the stack
+make destroy-infra
+make bootstrap
+
+# Full verification output (nodes, workloads, pinned images, Alloy CRs)
+make verify
+```
+
+If `make check-deps` fails on WSL2, start Docker Desktop (with WSL integration enabled) or the Docker daemon inside WSL2, confirm `docker info` succeeds, and check `.wslconfig` has enough memory/CPU for Talos nodes. See [docs/LOCAL_DEMO_LIMITS.md](docs/LOCAL_DEMO_LIMITS.md).
+
 ## 📚 Documentation
 
 - **[Architecture](docs/Architecture.md)** - System design and components
 - **[Observability Stack](docs/Observability-Stack.md)** - Monitoring setup details
+- **[Local Demo Limits](docs/LOCAL_DEMO_LIMITS.md)** - Ephemeral topology, pinned versions, WSL2 notes, teardown
 - **[Developer Guide](docs/DEVELOPER_GUIDE.md)** - Development workflows
 - **[Product Roadmap](docs/ProductRoadmap.md)** - Planned features
 
@@ -468,8 +519,7 @@ Built with:
 **Ready to explore Grafana Alloy?**
 
 ```bash
-make deploy-infra
-make deploy-observability
+make bootstrap
 make grafana-dashboard
 ```
 

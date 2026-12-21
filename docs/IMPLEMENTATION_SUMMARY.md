@@ -192,7 +192,7 @@ A comprehensive Makefile with 20+ targets for cluster management:
 ## File Structure
 
 ```
-/home/anrodriguez/Code/demo-projects/talos/
+talos-observability-stack/
 ├── Makefile                           # Project automation
 ├── scripts/
 │   ├── deploy-talos.sh               # Main deployment script
@@ -414,16 +414,16 @@ The infrastructure is:
 ## Files Delivered
 
 1. **Scripts** (3 files):
-   - /home/anrodriguez/Code/demo-projects/talos/scripts/deploy-talos.sh
-   - /home/anrodriguez/Code/demo-projects/talos/scripts/destroy-talos.sh
-   - /home/anrodriguez/Code/demo-projects/talos/scripts/status-talos.sh
+   - talos-observability-stack/scripts/deploy-talos.sh
+   - talos-observability-stack/scripts/destroy-talos.sh
+   - talos-observability-stack/scripts/status-talos.sh
 
 2. **Configuration** (2 files):
-   - /home/anrodriguez/Code/demo-projects/talos/infrastructure/talos/local-path-provisioner.yaml
-   - /home/anrodriguez/Code/demo-projects/talos/infrastructure/talos/README.md
+   - talos-observability-stack/infrastructure/talos/local-path-provisioner.yaml
+   - talos-observability-stack/infrastructure/talos/README.md
 
 3. **Automation**:
-   - /home/anrodriguez/Code/demo-projects/talos/Makefile
+   - talos-observability-stack/Makefile
 
 4. **Documentation**:
    - This file (IMPLEMENTATION_SUMMARY.md)

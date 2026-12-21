@@ -1,4 +1,4 @@
-.PHONY: help check-deps deploy-infra destroy-infra status kubeconfig clean deploy-observability destroy-observability
+.PHONY: help check-deps bootstrap verify deploy-infra destroy-infra status kubeconfig clean deploy-observability destroy-observability
 
 # Colors for output
 GREEN := \033[0;32m
@@ -15,23 +15,23 @@ help: ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(GREEN)%-25s$(NC) %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Quick Start:"
-	@echo "  1. make check-deps           - Verify all dependencies"
-	@echo "  2. make deploy-infra         - Deploy Talos cluster"
-	@echo "  3. make deploy-observability - Deploy monitoring stack"
-	@echo "  4. make grafana-dashboard    - Access Grafana dashboard"
+	@echo "  1. make bootstrap            - Create/reuse cluster and deploy stack (idempotent)"
+	@echo "  2. make verify               - Verify cluster, pinned images, and Alloy readiness"
+	@echo "  3. make grafana-dashboard    - Access Grafana dashboard"
 	@echo ""
 
 check-deps: ## Check if all required dependencies are installed
-	@echo "$(GREEN)[INFO]$(NC) Checking dependencies..."
-	@command -v docker >/dev/null 2>&1 || { echo "$(YELLOW)[ERROR]$(NC) docker not found. Please install Docker."; exit 1; }
-	@echo "  ✓ docker: $$(docker --version)"
-	@command -v kubectl >/dev/null 2>&1 || { echo "$(YELLOW)[ERROR]$(NC) kubectl not found. Please install kubectl."; exit 1; }
-	@echo "  ✓ kubectl: $$(kubectl version --client --short 2>/dev/null || kubectl version --client)"
-	@command -v talosctl >/dev/null 2>&1 || { echo "$(YELLOW)[ERROR]$(NC) talosctl not found. Please install talosctl."; exit 1; }
-	@echo "  ✓ talosctl: $$(talosctl version --short --client)"
-	@docker info >/dev/null 2>&1 || { echo "$(YELLOW)[ERROR]$(NC) Docker daemon is not running. Please start Docker."; exit 1; }
-	@echo "  ✓ Docker daemon is running"
-	@echo "$(GREEN)[INFO]$(NC) All dependencies satisfied!"
+	@chmod +x scripts/check-deps.sh
+	@./scripts/check-deps.sh
+
+bootstrap: ## One-command idempotent local bootstrap (Talos cluster -> observability -> Alloy)
+	@echo "$(GREEN)[INFO]$(NC) Running clean-host bootstrap..."
+	@chmod +x scripts/bootstrap-local.sh scripts/check-deps.sh scripts/verify-local.sh
+	@./scripts/bootstrap-local.sh
+
+verify: ## Verify cluster, pinned images, and Alloy readiness
+	@chmod +x scripts/verify-local.sh
+	@./scripts/verify-local.sh
 
 deploy-infra: check-deps ## Deploy the Talos Kubernetes cluster
 	@echo "$(GREEN)[INFO]$(NC) Deploying Talos infrastructure..."

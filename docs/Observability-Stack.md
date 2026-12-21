@@ -49,19 +49,24 @@ The Talos Local Observability Platform includes a complete observability stack f
 ### 1. Deploy the Observability Stack
 
 ```bash
-# Ensure Talos cluster is running
-make status
+# Recommended: one-command, idempotent clean-host bootstrap
+make bootstrap
 
-# Deploy complete observability stack
+# Or, if the Talos cluster already exists:
 make deploy-observability
+
+# Verify readiness, pinned images, and Alloy custom resources:
+make verify
 ```
 
 This will:
 - Create `monitoring` namespace
-- Deploy Prometheus with 10GB storage
-- Deploy Loki with 5GB storage
+- Deploy Prometheus with ephemeral `emptyDir` storage (no PVC; see [Local Demo Limits](LOCAL_DEMO_LIMITS.md))
+- Deploy Loki with ephemeral `emptyDir` storage
 - Deploy Grafana with pre-configured datasources and dashboards
-- Install Grafana Alloy via Helm
+- Install Grafana Alloy via Helm (`k8s-monitoring` chart `3.5.5`) including the Alloy operator
+
+Pinned platform images: Prometheus `v3.17.0`, Loki `3.7.11`, Grafana `13.3.3`.
 
 ### 2. Access Grafana
 
@@ -94,8 +99,8 @@ make grafana-dashboard
 **Purpose**: Time-series metrics storage and querying
 
 **Configuration**:
-- Retention: 15 days
-- Storage: 10GB PersistentVolume
+- Retention: 15 days (config setting)
+- Storage: ephemeral `emptyDir` (no PVC; data is lost when the pod is replaced)
 - Receives metrics via remote write from Alloy
 - Self-scrapes for monitoring
 
@@ -120,9 +125,9 @@ make logs-prometheus
 **Purpose**: Log aggregation and querying system
 
 **Configuration**:
-- Retention: 7 days
-- Storage: 5GB PersistentVolume
-- Single-node deployment with BoltDB + filesystem
+- Retention: 7 days (config setting)
+- Storage: ephemeral `emptyDir` (no PVC; data is lost when the pod is replaced)
+- Single-replica deployment with TSDB schema v13 + local filesystem
 - Receives logs from Alloy via push API
 
 **Query Logs in Grafana**:
@@ -205,31 +210,30 @@ spec:
 
 ### Prometheus Storage
 
-- **Size**: 10GB
-- **Retention**: 15 days
+- **Size**: bounded by available node disk (ephemeral `emptyDir`)
+- **Retention**: 15 days (config setting, bounded by ephemeral volume lifetime)
 - **Location**: `/prometheus` in pod
-- **PVC**: `prometheus-pvc` in `monitoring` namespace
+- **Persistence**: none — `emptyDir`, no PVC
 
 ### Loki Storage
 
-- **Size**: 5GB
-- **Retention**: 7 days
+- **Size**: bounded by available node disk (ephemeral `emptyDir`)
+- **Retention**: 7 days (config setting, bounded by ephemeral volume lifetime)
 - **Location**: `/loki` in pod
-- **PVC**: `loki-pvc` in `monitoring` namespace
+- **Persistence**: none — `emptyDir`, no PVC
 
 ### Managing Storage
 
 ```bash
-# View PVCs
+# The shipped manifests create no PVCs (emptyDir only)
 kubectl get pvc -n monitoring
 
-# Check storage usage
+# Check storage usage while pods are running
 kubectl exec -n monitoring deployment/prometheus -- df -h /prometheus
 kubectl exec -n monitoring deployment/loki -- df -h /loki
-
-# Delete PVCs (WARNING: All data will be lost)
-kubectl delete pvc -n monitoring prometheus-pvc loki-pvc
 ```
+
+Data is lost when a pod is deleted or restarted. The `destroy-observability-keep-data` flag is preserved for compatibility, but with the shipped `emptyDir` manifests there are no PVCs to keep.
 
 ## Makefile Commands
 
@@ -405,23 +409,10 @@ limits_config:
 
 ### Adjusting Storage Sizes
 
-**Prometheus** (edit `prometheus-pvc.yaml`):
-```yaml
-resources:
-  requests:
-    storage: 20Gi  # Change from 10Gi
-```
-
-**Loki** (edit `loki-pvc.yaml`):
-```yaml
-resources:
-  requests:
-    storage: 10Gi  # Change from 5Gi
-```
+The shipped Prometheus and Loki deployments use `emptyDir` volumes; there are no PVC manifests. To make storage persistent, add PersistentVolumeClaims and update the `storage` volume entries in `prometheus-deployment.yaml` and `loki-deployment.yaml`. This is local-demo territory: the default setup is intentionally ephemeral (see [Local Demo Limits](LOCAL_DEMO_LIMITS.md)).
 
 After making changes, redeploy:
 ```bash
-make destroy-observability-keep-data
 make deploy-observability
 ```
 
@@ -461,7 +452,9 @@ This stack is configured for local development with the following security setti
 
 ## Backup and Restore
 
-### Backup Data
+Because the default volumes are ephemeral `emptyDir` volumes, there is no durable storage to back up. A `kubectl cp` snapshot is possible only while the pod is running and is not a supported durability guarantee. Use the snapshot commands below for local debugging only:
+
+### Backup Data (best-effort snapshot while pod is running)
 
 ```bash
 # Backup Prometheus data
@@ -487,15 +480,17 @@ kubectl rollout restart deployment/loki -n monitoring
 
 ## Uninstallation
 
-### Remove stack but keep data
-```bash
-make destroy-observability-keep-data
-```
-
-### Complete removal (including data)
+### Remove stack resources
 ```bash
 make destroy-observability
 ```
+
+### Remove the Talos cluster
+```bash
+make destroy-infra
+```
+
+> The `destroy-observability-keep-data` target is preserved for compatibility, but with the shipped `emptyDir` manifests there are no PVCs to preserve.
 
 ### Manual cleanup
 ```bash
