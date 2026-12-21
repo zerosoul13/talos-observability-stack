@@ -105,6 +105,36 @@ destroy-observability-keep-data: ## Destroy observability stack but keep PVCs (p
 	@chmod +x scripts/destroy-observability.sh
 	@./scripts/destroy-observability.sh --keep-data
 
+##
+## GitOps / Argo CD targets (opt-in; BRO-194)
+##
+
+.PHONY: gitops-bootstrap gitops-verify gitops-prove gitops-prove-self-heal argocd-port-forward
+
+gitops-bootstrap: ## Install pinned Argo CD and apply the root app-of-apps (opt-in)
+	@echo "$(GREEN)[INFO]$(NC) Bootstrapping Argo CD and root app-of-apps..."
+	@chmod +x scripts/bootstrap-argocd.sh
+	@./scripts/bootstrap-argocd.sh
+
+gitops-verify: ## Verify Argo CD, AppProjects, root app-of-apps, child apps, and proof ConfigMap
+	@chmod +x scripts/verify-gitops.sh
+	@./scripts/verify-gitops.sh
+
+gitops-prove: ## Prove a Git change auto-syncs into the cluster (pushes and reverts a marker on main)
+	@chmod +x scripts/prove-gitops-sync.sh
+	@./scripts/prove-gitops-sync.sh
+
+gitops-prove-self-heal: ## Prove auto-sync plus self-heal (deletes and expects ConfigMap recreation)
+	@chmod +x scripts/prove-gitops-sync.sh
+	@./scripts/prove-gitops-sync.sh --check-self-heal
+
+argocd-port-forward: ## Port-forward Argo CD UI at http://localhost:8080 (login: admin)
+	@echo "$(GREEN)[INFO]$(NC) Port-forwarding Argo CD UI on http://localhost:8080"
+	@echo "$(GREEN)[INFO]$(NC) Log in with the built-in 'admin' account; print its generated credential with:"
+	@echo "$(GREEN)[INFO]$(NC)   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo"
+	@echo "$(GREEN)[INFO]$(NC) Press Ctrl+C to stop port-forwarding"
+	@kubectl -n argocd port-forward svc/argocd-server 8080:80
+
 grafana-dashboard: ## Port-forward to Grafana dashboard
 	@echo "$(GREEN)[INFO]$(NC) Port-forwarding to Grafana on http://localhost:3000"
 	@echo "$(GREEN)[INFO]$(NC) Credentials: admin / admin"

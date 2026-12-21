@@ -1,0 +1,44 @@
+# Root app-of-apps for the local Talos GitOps demo.
+#
+# Applied once by scripts/bootstrap-argocd.sh after Argo CD is installed.
+# It watches infrastructure/gitops/cluster on `main`, which holds the
+# AppProjects, the child Applications (platform + Graphite stack), and the
+# sync-proof ConfigMap. Sync-wave annotations in that directory order the
+# rollout: proof ConfigMap (-2) -> AppProjects (-1) -> platform-observability
+# (0) -> graphite-stack (1).
+#
+# Automated sync, prune, and self-heal are enabled here and on every child
+# Application. See docs/GITOPS.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  labels:
+    app.kubernetes.io/part-of: talos-gitops
+    app.kubernetes.io/component: root-app-of-apps
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/zerosoul13/talos-observability-stack.git
+    targetRevision: main
+    path: infrastructure/gitops/cluster
+    directory:
+      recurse: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - PrunePropagationPolicy=foreground
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

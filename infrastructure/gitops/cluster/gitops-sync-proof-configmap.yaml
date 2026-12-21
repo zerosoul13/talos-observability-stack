@@ -1,0 +1,19 @@
+# Sync-proof ConfigMap managed by the root app-of-apps.
+#
+# scripts/prove-gitops-sync.sh changes `data.marker` in this file, commits and
+# pushes the change to the tracked branch (main), waits for Argo CD to
+# auto-sync it into the cluster, then reverts and verifies the revert syncs.
+# Sync wave -2: applied first so the proof does not wait on workload health.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitops-sync-proof
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    app.kubernetes.io/part-of: talos-gitops
+    app.kubernetes.io/component: sync-proof
+data:
+  marker: "initial"
+  note: "Managed by the root app-of-apps; scripts/prove-gitops-sync.sh updates data.marker to prove Git-change auto-sync."
