@@ -8,6 +8,8 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # Configuration (override with environment variables for a different local layout)
 CLUSTER_NAME="${TALOS_CLUSTER_NAME:-talos-local}"
 KUBERNETES_VERSION="${TALOS_KUBERNETES_VERSION:-1.31.1}"
@@ -28,34 +30,100 @@ require_command() {
     fi
 }
 
+# Talos Docker containers are named "<cluster>-<controlplane|worker>-<index>".
+# Match the full structured name so similar cluster names are not mistaken for
+# this cluster.
+is_cluster_container() {
+    local name=$1
+    local suffix
+
+    case "${name}" in
+        "${CLUSTER_NAME}-controlplane-"*)
+            suffix="${name#"${CLUSTER_NAME}-controlplane-"}"
+            ;;
+        "${CLUSTER_NAME}-worker-"*)
+            suffix="${name#"${CLUSTER_NAME}-worker-"}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    [[ "${suffix}" =~ ^[0-9]+$ ]]
+}
+
+cluster_has_containers() {
+    if ! command -v docker >/dev/null 2>&1; then
+        return 1
+    fi
+
+    local name
+    while IFS= read -r name; do
+        if [ -n "${name}" ] && is_cluster_container "${name}"; then
+            return 0
+        fi
+    done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
+
+    return 1
+}
+
+# `talosctl cluster show` exits 0 even when the cluster does not exist (it prints
+# an empty NODES table). Parse the NODES section instead of trusting exit code.
+talosctl_cluster_has_nodes() {
+    if ! command -v talosctl >/dev/null 2>&1; then
+        return 1
+    fi
+
+    talosctl cluster show --name "${CLUSTER_NAME}" 2>/dev/null | awk '
+        /^NODES:[[:space:]]*$/ { in_nodes = 1; next }
+        in_nodes && $1 == "NAME" { header = 1; next }
+        in_nodes && header && NF > 0 { found = 1 }
+        END { exit(found ? 0 : 1) }
+    '
+}
+
 cluster_exists() {
-    if talosctl cluster show --name "${CLUSTER_NAME}" >/dev/null 2>&1; then
+    if cluster_has_containers; then
         return 0
     fi
-    # Fallback for partially-created clusters where metadata is missing but containers exist.
-    if docker ps -a --filter "name=${CLUSTER_NAME}" --format '{{.Names}}' 2>/dev/null | grep -q "${CLUSTER_NAME}"; then
+
+    talosctl_cluster_has_nodes
+}
+
+cluster_healthy() {
+    local kube_context="admin@${CLUSTER_NAME}"
+
+    if command -v kubectl >/dev/null 2>&1 && \
+        timeout 15 kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1; then
         return 0
     fi
+
+    if command -v talosctl >/dev/null 2>&1 && \
+        timeout 30 talosctl --context "${CLUSTER_NAME}" health >/dev/null 2>&1; then
+        return 0
+    fi
+
     return 1
 }
 
 ensure_kubeconfig() {
     local kube_context="admin@${CLUSTER_NAME}"
 
-    if ! kubectl config get-contexts "${kube_context}" >/dev/null 2>&1; then
-        log_info "Exporting kubeconfig for Talos context '${CLUSTER_NAME}'..."
-        if ! talosctl --context "${CLUSTER_NAME}" kubeconfig --force >/dev/null; then
-            log_error "Failed to export kubeconfig for Talos context '${CLUSTER_NAME}'."
-            log_error "Check that the Talos cluster and its talosconfig entry exist, or recreate it with: make destroy-infra && make deploy-infra"
-            return 1
-        fi
+    # Always re-export: an existing kubeconfig context can be stale (for example,
+    # it may have survived a destroy with a dead API endpoint).
+    log_info "Exporting kubeconfig for Talos context '${CLUSTER_NAME}'..."
+    if ! talosctl --context "${CLUSTER_NAME}" kubeconfig --force >/dev/null; then
+        log_error "Failed to export kubeconfig for Talos context '${CLUSTER_NAME}'."
+        log_error "Check that the Talos cluster and its talosconfig entry exist, or recreate it with: make destroy-infra && make deploy-infra"
+        return 1
     fi
 
-    if kubectl config get-contexts "${kube_context}" >/dev/null 2>&1; then
-        kubectl config use-context "${kube_context}" >/dev/null
+    if ! kubectl config use-context "${kube_context}" >/dev/null 2>&1; then
+        log_error "Failed to select kubeconfig context '${kube_context}'."
+        return 1
     fi
 
-    if ! kubectl cluster-info >/dev/null 2>&1; then
+    if ! kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1; then
         log_error "Kubernetes API is not reachable using context '${kube_context}'."
         log_error "The cluster may be unhealthy. Recreate it with: make destroy-infra && make deploy-infra"
         return 1
@@ -84,9 +152,22 @@ main() {
         exit 1
     fi
 
+    local reuse_cluster=false
+
     if cluster_exists; then
-        log_warn "Cluster '${CLUSTER_NAME}' already exists; reusing it (idempotent)."
-    else
+        if cluster_healthy; then
+            log_warn "Cluster '${CLUSTER_NAME}' already exists and is healthy; reusing it (idempotent)."
+            reuse_cluster=true
+        else
+            log_warn "Cluster '${CLUSTER_NAME}' exists but the API is not reachable; destroying and recreating it."
+            if ! TALOS_CLUSTER_NAME="${CLUSTER_NAME}" "${SCRIPT_DIR}/destroy-talos-native.sh"; then
+                log_error "Failed to destroy unhealthy cluster '${CLUSTER_NAME}'."
+                exit 1
+            fi
+        fi
+    fi
+
+    if [ "${reuse_cluster}" = false ]; then
         log_info "Creating cluster '${CLUSTER_NAME}' (k8s ${KUBERNETES_VERSION}, ${CONTROLPLANES} controlplane + ${WORKERS} worker; this takes 3-5 minutes)..."
         talosctl cluster create \
             --name "${CLUSTER_NAME}" \

@@ -45,7 +45,7 @@ On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=8G
 make bootstrap
 ```
 
-`make bootstrap` is safe to re-run: an existing `talos-local` cluster is reused, Kubernetes manifests are applied idempotently, and the Helm release is installed or upgraded with `helm upgrade --install`. The individual steps remain available:
+`make bootstrap` is safe to re-run: an existing healthy `talos-local` cluster is reused (stale or unreachable clusters are recreated), Kubernetes manifests are applied idempotently, and the Helm release is installed or upgraded with `helm upgrade --install`. The individual steps remain available:
 
 ```bash
 make check-deps             # Verify host tools and Docker daemon
