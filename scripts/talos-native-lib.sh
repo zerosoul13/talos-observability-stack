@@ -49,6 +49,28 @@ talos_api_endpoint() {
     printf 'https://127.0.0.1:%s\n' "${port}"
 }
 
+# Host port published for the Kubernetes API server. On Docker Engine in WSL the
+# bridge IP written to the kubeconfig (10.5.0.2) is not routable from the shell,
+# so the cluster is created with a fixed `--exposed-ports 6443:6443/tcp` and the
+# kubeconfig is pinned to https://127.0.0.1:6443.
+TALOS_API_HOST_PORT="${TALOS_API_HOST_PORT:-6443}"
+
+# Point the kubeconfig cluster entry for `admin@<cluster>` at the published
+# localhost API port. Idempotent: safe to run repeatedly, and must be re-run
+# after anything that rewrites the kubeconfig (`talosctl kubeconfig --force`).
+talos_pin_kubeconfig_server() {
+    local cluster=$1
+    local port=${2:-${TALOS_API_HOST_PORT}}
+    local kube_cluster server
+
+    kube_cluster="$(kubectl config view --raw \
+        -o "jsonpath={.contexts[?(@.name==\"admin@${cluster}\")].context.cluster}" 2>/dev/null || true)"
+    kube_cluster="${kube_cluster:-${cluster}}"
+    server="https://127.0.0.1:${port}"
+
+    kubectl config set-cluster "${kube_cluster}" --server="${server}" >/dev/null
+}
+
 # Export kubeconfig for a Talos context using the explicit control-plane node
 # and Talos API endpoint. Retries a few times so a transient failure (for
 # example, apid not quite ready yet) does not abort the deploy.
@@ -66,6 +88,8 @@ talos_export_kubeconfig() {
             --endpoints "${endpoint}" \
             --nodes "${node_ip}" \
             kubeconfig --force >/dev/null; then
+            # --force rewrites the server to the unroutable bridge IP; re-pin it.
+            talos_pin_kubeconfig_server "${cluster}"
             return 0
         fi
 
