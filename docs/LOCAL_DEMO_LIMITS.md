@@ -19,7 +19,7 @@ This repository provides a **local-demo** environment for exercising the Grafana
 | Replicas | Prometheus, Loki, and Grafana each run 1 replica. |
 | Security | `monitoring` namespace is labeled `pod-security.kubernetes.io/enforce=privileged` (required for node-exporter host access). Grafana uses `admin / admin` and anonymous admin access; Prometheus and Loki have no authentication; no TLS or ingress is configured. |
 | Exposure | Services are reached with `kubectl port-forward` on localhost only. Nothing should be exposed to untrusted networks. |
-| Resources | Assumes at least 8GB RAM and 4 CPU cores allocated to Docker (16GB / 8 cores recommended). Talos nodes run as Docker containers. |
+| Resources | Each Talos node container is created with 8192 MiB RAM and 4.0 CPUs by default (`TALOS_MEMORY`, `TALOS_MEMORY_WORKERS`, `TALOS_CPUS`, `TALOS_CPUS_WORKERS` override; sizing applies at creation only). Allow at least 16GB RAM and 8 CPU cores in Docker/WSL2 for both nodes plus the observability and application stacks. Talos nodes run as Docker containers and Kubernetes advertises the host's memory rather than the Docker cap, so undersized node containers cause probe timeouts and stalled pods. |
 | Durability | Destroying the cluster (`make destroy-infra`) removes all cluster state and observability data. |
 | Platform support | Developed and intended for Linux hosts and WSL2. macOS/Windows behavior depends on the Docker Desktop VM and is not the primary target. |
 
@@ -62,11 +62,14 @@ When updating an image tag:
 
   ```ini
   [wsl2]
-  memory=8GB
-  processors=4
+  memory=16GB
+  processors=8
   ```
 
   Restart WSL (`wsl --shutdown` from Windows) after changing `.wslconfig`.
+  The default node sizes (8192 MiB / 4.0 CPUs each) need this much headroom; on
+  a smaller host lower `TALOS_MEMORY`/`TALOS_MEMORY_WORKERS` and
+  `TALOS_CPUS`/`TALOS_CPUS_WORKERS`, but keep at least 8 GiB on the worker.
 - The Docker provisioner maps the Kubernetes API (`6443/tcp`) and Talos API (`50000/tcp`) to localhost ports chosen at cluster creation time; inspect the running containers (`docker ps` / `docker port talos-local-controlplane-1 <port>/tcp`) for the actual mapped ports rather than assuming fixed `6443`/`50000`.
 - If Docker is not running or unreachable, `make check-deps` fails before changing anything.
 
@@ -83,7 +86,7 @@ make verify
 `make bootstrap` runs:
 
 1. `scripts/check-deps.sh` — verifies `docker` + daemon, `kubectl`, `helm`, `talosctl`, `jq`.
-2. `scripts/deploy-talos-native.sh` — detects cluster state from matching Docker containers (or a non-empty `NODES` table from `talosctl cluster show`); creates the `talos-local` cluster (`talosctl cluster create --kubernetes-version 1.31.1 --workers 1 --controlplanes 1 --wait`); reuses an existing cluster only when its API answers a health check, and destroys/recreates it when containers exist but the API is unreachable; skips the kubeconfig re-export when context `admin@talos-local` already reaches the API, otherwise exports it with the control-plane `--nodes` IP and the container-mapped `--endpoints` URL (retrying transient failures), selects context `admin@talos-local`, and waits for nodes to be Ready.
+2. `scripts/deploy-talos-native.sh` — detects cluster state from matching Docker containers (or a non-empty `NODES` table from `talosctl cluster show`); creates the `talos-local` cluster with explicit node sizing (`talosctl cluster create --kubernetes-version 1.31.1 --workers 1 --controlplanes 1 --memory 8192 --memory-workers 8192 --cpus 4.0 --cpus-workers 4.0 --wait`, overridable with `TALOS_MEMORY`, `TALOS_MEMORY_WORKERS`, `TALOS_CPUS`, `TALOS_CPUS_WORKERS`); reuses an existing cluster only when its API answers a health check (and warns if its node containers are smaller than 8192 MiB), and destroys/recreates it when containers exist but the API is unreachable; skips the kubeconfig re-export when context `admin@talos-local` already reaches the API, otherwise exports it with the control-plane `--nodes` IP and the container-mapped `--endpoints` URL (retrying transient failures), selects context `admin@talos-local`, and waits for nodes to be Ready.
 3. `scripts/deploy-observability.sh` — applies the `monitoring` namespace and Prometheus/Loki/Grafana manifests, installs/upgrades the Alloy operator chart with `helm upgrade --install`, waits for pods and Alloy custom resources, and applies the three self-monitoring Alloy collectors.
 4. `scripts/verify-local.sh` — checks node readiness, workload rollouts, absence of `:latest` platform images, Helm release, Alloy operator pod, and Alloy CR readiness.
 

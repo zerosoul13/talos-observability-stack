@@ -32,10 +32,12 @@ A complete, ready-to-go **Grafana Alloy** platform that allows you to test and e
 - **make** (optional; the scripts under `scripts/` can also be run directly)
 
 **System Requirements (allocated to Docker/WSL2):**
-- Minimum: 8GB RAM, 4 CPU cores
-- Recommended: 16GB RAM, 8 CPU cores
+- Minimum (with default node sizing): 16GB RAM, 8 CPU cores
+- Recommended: 16GB+ RAM, 8+ CPU cores
 
-On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=8GB` and `processors=4`) and that the Docker daemon is reachable from the WSL distro (`docker info`).
+`scripts/deploy-talos-native.sh` sizes each Talos node explicitly: 8192 MiB RAM and 4.0 CPUs for the control plane, and `TALOS_MEMORY_WORKERS` (default 8192 MiB) / `TALOS_CPUS_WORKERS` (default 4.0) for workers. Override with `TALOS_MEMORY`, `TALOS_MEMORY_WORKERS`, `TALOS_CPUS`, and `TALOS_CPUS_WORKERS`; node sizing only applies at cluster creation, so recreate an existing cluster (`make destroy-infra && make deploy-infra`) after changing it. Talos advertises the host's memory to Kubernetes rather than the Docker container cap, so the old 2 GiB `talosctl` defaults let the scheduler oversubscribe the single untainted worker and cause cluster-wide probe timeouts and stalled startups.
+
+On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=16GB` and `processors=8`, or lower `TALOS_MEMORY`/`TALOS_CPUS` on a smaller host, keeping at least 8 GiB for the worker running the platform and Graphite stacks) and that the Docker daemon is reachable from the WSL distro (`docker info`).
 
 ### Deploy in One Command (Idempotent)
 

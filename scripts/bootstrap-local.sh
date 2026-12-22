@@ -23,7 +23,7 @@ for arg in "$@"; do
             echo "  3. deploy Prometheus, Loki, Grafana, and Grafana Alloy (operator + collectors)"
             echo "  4. verify readiness and pinned images"
             echo ""
-            echo "Environment overrides: TALOS_CLUSTER_NAME, TALOS_KUBERNETES_VERSION, TALOS_WORKERS, TALOS_WAIT_TIMEOUT"
+            echo "Environment overrides: TALOS_CLUSTER_NAME, TALOS_KUBERNETES_VERSION, TALOS_WORKERS, TALOS_CONTROLPLANES, TALOS_MEMORY, TALOS_MEMORY_WORKERS, TALOS_CPUS, TALOS_CPUS_WORKERS, TALOS_WAIT_TIMEOUT"
             exit 0
             ;;
         *)
