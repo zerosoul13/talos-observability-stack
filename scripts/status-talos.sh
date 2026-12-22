@@ -12,6 +12,10 @@ NC='\033[0m' # No Color
 # Configuration
 CLUSTER_NAME="${TALOS_CLUSTER_NAME:-talos-local}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/talos-native-lib.sh
+source "${SCRIPT_DIR}/talos-native-lib.sh"
+
 # Helper functions
 log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
@@ -179,8 +183,14 @@ check_talos_health() {
     talosctl cluster show --name "${CLUSTER_NAME}" 2>/dev/null | sed 's/^/  /' || true
     echo
 
+    local node_ip endpoint
+    node_ip="$(talos_controlplane_ip "${CLUSTER_NAME}")"
+    endpoint="$(talos_api_endpoint "${CLUSTER_NAME}")"
+
     echo "Talos Health:"
-    if talosctl --context "${CLUSTER_NAME}" health 2>/dev/null | sed 's/^/  /'; then
+    if talosctl --context "${CLUSTER_NAME}" \
+        --endpoints "${endpoint}" --nodes "${node_ip}" \
+        health 2>/dev/null | sed 's/^/  /'; then
         echo -e "  ${GREEN}✓${NC} Talos API health check passed"
     else
         echo -e "  ${RED}✗${NC} Talos API health check failed"
