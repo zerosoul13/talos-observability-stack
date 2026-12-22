@@ -457,6 +457,39 @@ make verify
 
 If `make check-deps` fails on WSL2, start Docker Desktop (with WSL integration enabled) or the Docker daemon inside WSL2, confirm `docker info` succeeds, and check `.wslconfig` has enough memory/CPU for Talos nodes. See [docs/LOCAL_DEMO_LIMITS.md](docs/LOCAL_DEMO_LIMITS.md).
 
+### Kubernetes API unreachable (`dial tcp 10.5.0.2:6443: i/o timeout`) after a recreate
+
+`talosctl kubeconfig` writes the control-plane node IP (`https://10.5.0.2:6443`)
+as the API server. On WSL2 with Docker Desktop that bridge IP is often not
+routable from the WSL distro, even when the cluster is healthy; the reachable
+endpoint is the Docker-published localhost port (`docker port
+talos-local-controlplane-1 6443/tcp`). `make kubeconfig` now verifies the API
+with `/readyz` and falls back to that published endpoint (rewriting the
+kubeconfig cluster server) instead of leaving a broken kubeconfig. If it still
+fails, the cluster itself may be down or out of resources:
+
+```bash
+docker ps -a --filter name=talos-local
+docker inspect --format '{{.Name}} memory={{.HostConfig.Memory}} nanocpus={{.HostConfig.NanoCpus}}' \
+  talos-local-controlplane-1 talos-local-worker-1
+docker stats --no-stream talos-local-controlplane-1 talos-local-worker-1
+kubectl config current-context
+kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+docker port talos-local-controlplane-1 6443/tcp
+talosctl --context talos-local --nodes 10.5.0.2 health
+```
+
+- If the containers are missing, exited, or the host cannot give each node the
+  configured 8192 MiB / 4 CPUs, recreate the cluster (`make destroy-infra &&
+  make deploy-infra`, lowering `TALOS_MEMORY`/`TALOS_CPUS` or raising
+  `.wslconfig` limits as needed) and confirm `make deploy-infra` reaches
+  `Talos Cluster Ready!`.
+- If the containers are up but the node IP times out, run `make kubeconfig`
+  (on a revision with the published-endpoint fallback) and confirm
+  `kubectl get nodes -o wide` works.
+- `make status` now shows the actual published Kubernetes API and Talos API
+  ports plus which kubeconfig server is configured.
+
 ## 📚 Documentation
 
 - **[Architecture](docs/Architecture.md)** - System design and components

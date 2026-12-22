@@ -102,13 +102,6 @@ cluster_exists() {
     talosctl_cluster_has_nodes
 }
 
-kube_context_reachable() {
-    local kube_context=$1
-
-    command -v kubectl >/dev/null 2>&1 && \
-        timeout 15 kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1
-}
-
 # Warn when an existing cluster's containers are smaller than the stacks need.
 # Kubernetes advertises the WSL host's memory (~29 GiB), not the Docker cap, so
 # an undersized node causes probe timeouts and stalled rollouts across all pods.
@@ -187,9 +180,7 @@ ensure_kubeconfig() {
         return 1
     fi
 
-    if ! kube_context_reachable "${kube_context}"; then
-        log_error "Kubernetes API is not reachable using context '${kube_context}'."
-        log_error "The cluster may be unhealthy. Recreate it with: make destroy-infra && make deploy-infra"
+    if ! ensure_kube_api_reachable "${CLUSTER_NAME}" "${kube_context}"; then
         return 1
     fi
 }
