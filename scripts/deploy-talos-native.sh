@@ -127,6 +127,10 @@ ensure_kubeconfig() {
     # `talosctl cluster create` already merges a working kubeconfig into
     # ~/.kube/config. Skip the redundant re-export when the admin context
     # already reaches the API; re-export when it is missing or stale.
+    # Always pin the server to the published localhost port first so WSL/Docker
+    # Engine does not depend on the unroutable bridge IP (idempotent).
+    talos_pin_kubeconfig_server "${CLUSTER_NAME}" || true
+
     if kube_context_reachable "${kube_context}"; then
         log_info "Kubeconfig context '${kube_context}' already works; skipping re-export."
     else
@@ -197,6 +201,8 @@ main() {
             --kubernetes-version "${KUBERNETES_VERSION}" \
             --workers "${WORKERS}" \
             --controlplanes "${CONTROLPLANES}" \
+            --exposed-ports "${TALOS_API_HOST_PORT}:6443/tcp" \
+            --config-patch-control-plane '[{"op":"add","path":"/cluster/apiServer/certSANs","value":["127.0.0.1"]}]' \
             --wait \
             --wait-timeout "${WAIT_TIMEOUT}"
         log_info "Cluster created successfully!"

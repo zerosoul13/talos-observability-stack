@@ -37,6 +37,8 @@ A complete, ready-to-go **Grafana Alloy** platform that allows you to test and e
 
 On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=8GB` and `processors=4`) and that the Docker daemon is reachable from the WSL distro (`docker info`).
 
+**WSL2 / Docker Engine kubeconfig note:** with the Docker provider, `talosctl` writes a kubeconfig pointing at the bridge IP `https://10.5.0.2:6443`, which is not routable from the WSL shell (`kubectl` times out). The bootstrap handles this automatically: it creates the cluster with `--exposed-ports 6443:6443/tcp`, adds `127.0.0.1` to `cluster.apiServer.certSANs` via a control-plane config patch, and pins the kubeconfig server to `https://127.0.0.1:6443`. The pin is idempotent and is re-applied by `make kubeconfig` (which runs `talosctl kubeconfig --force`), so no manual `kubectl config set-cluster` is needed. Override the host port with `TALOS_API_HOST_PORT` if 6443 is taken. Clusters created before this change lack the certSAN and must be recreated (`make destroy-infra && make deploy-infra`).
+
 ### Deploy in One Command (Idempotent)
 
 ```bash
