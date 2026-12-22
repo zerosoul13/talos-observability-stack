@@ -594,9 +594,9 @@ Before deployment, verify:
 ### 1. Talos ↔ Kubernetes
 
 **Interface**: Talos API
-- Bootstrap cluster: `talosctl bootstrap`
-- Get kubeconfig: `talosctl kubeconfig`
-- Node configuration: `talosctl apply-config`
+- Bootstrap cluster: `talosctl --nodes <controlplane-ip> bootstrap`
+- Get kubeconfig: `talosctl --nodes <controlplane-ip> kubeconfig`
+- Node configuration: `talosctl --nodes <node-ip> apply-config --file <config>`
 
 ### 2. Alloy ↔ Kubernetes API
 
@@ -710,7 +710,7 @@ Before deployment, verify:
 
 ```bash
 # Talos nodes
-talosctl health
+talosctl --nodes <controlplane-ip> health
 
 # Kubernetes cluster
 kubectl get nodes

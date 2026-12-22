@@ -47,10 +47,8 @@ status: ## Show cluster status and health information
 	@./scripts/status-talos.sh
 
 kubeconfig: ## Export/update kubeconfig for the cluster
-	@echo "$(GREEN)[INFO]$(NC) Exporting kubeconfig..."
-	@talosctl --context talos-local kubeconfig --force
-	@echo "$(GREEN)[INFO]$(NC) Kubeconfig updated at $(HOME)/.kube/config"
-	@echo "$(GREEN)[INFO]$(NC) Current context: $$(kubectl config current-context)"
+	@chmod +x scripts/kubeconfig-talos-native.sh
+	@./scripts/kubeconfig-talos-native.sh
 
 health: ## Check cluster health
 	@echo "$(GREEN)[INFO]$(NC) Checking cluster health..."

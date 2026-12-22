@@ -9,6 +9,8 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/talos-native-lib.sh
+source "${SCRIPT_DIR}/talos-native-lib.sh"
 
 # Configuration (override with environment variables for a different local layout)
 CLUSTER_NAME="${TALOS_CLUSTER_NAME:-talos-local}"
@@ -90,17 +92,29 @@ cluster_exists() {
     talosctl_cluster_has_nodes
 }
 
+kube_context_reachable() {
+    local kube_context=$1
+
+    command -v kubectl >/dev/null 2>&1 && \
+        timeout 15 kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1
+}
+
 cluster_healthy() {
     local kube_context="admin@${CLUSTER_NAME}"
+    local node_ip endpoint
 
-    if command -v kubectl >/dev/null 2>&1 && \
-        timeout 15 kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1; then
+    if kube_context_reachable "${kube_context}"; then
         return 0
     fi
 
-    if command -v talosctl >/dev/null 2>&1 && \
-        timeout 30 talosctl --context "${CLUSTER_NAME}" health >/dev/null 2>&1; then
-        return 0
+    if command -v talosctl >/dev/null 2>&1; then
+        node_ip="$(talos_controlplane_ip "${CLUSTER_NAME}")"
+        endpoint="$(talos_api_endpoint "${CLUSTER_NAME}")"
+        if timeout 30 talosctl --context "${CLUSTER_NAME}" \
+            --endpoints "${endpoint}" --nodes "${node_ip}" \
+            health >/dev/null 2>&1; then
+            return 0
+        fi
     fi
 
     return 1
@@ -108,14 +122,22 @@ cluster_healthy() {
 
 ensure_kubeconfig() {
     local kube_context="admin@${CLUSTER_NAME}"
+    local node_ip endpoint
 
-    # Always re-export: an existing kubeconfig context can be stale (for example,
-    # it may have survived a destroy with a dead API endpoint).
-    log_info "Exporting kubeconfig for Talos context '${CLUSTER_NAME}'..."
-    if ! talosctl --context "${CLUSTER_NAME}" kubeconfig --force >/dev/null; then
-        log_error "Failed to export kubeconfig for Talos context '${CLUSTER_NAME}'."
-        log_error "Check that the Talos cluster and its talosconfig entry exist, or recreate it with: make destroy-infra && make deploy-infra"
-        return 1
+    # `talosctl cluster create` already merges a working kubeconfig into
+    # ~/.kube/config. Skip the redundant re-export when the admin context
+    # already reaches the API; re-export when it is missing or stale.
+    if kube_context_reachable "${kube_context}"; then
+        log_info "Kubeconfig context '${kube_context}' already works; skipping re-export."
+    else
+        node_ip="$(talos_controlplane_ip "${CLUSTER_NAME}")"
+        endpoint="$(talos_api_endpoint "${CLUSTER_NAME}")"
+        log_info "Exporting kubeconfig for Talos context '${CLUSTER_NAME}' (node ${node_ip}, endpoints ${endpoint})..."
+        if ! talos_export_kubeconfig "${CLUSTER_NAME}" "${node_ip}" "${endpoint}"; then
+            log_error "Failed to export kubeconfig for Talos context '${CLUSTER_NAME}'."
+            log_error "Check that the Talos cluster and its talosconfig entry exist, or recreate it with: make destroy-infra && make deploy-infra"
+            return 1
+        fi
     fi
 
     if ! kubectl config use-context "${kube_context}" >/dev/null 2>&1; then
@@ -123,7 +145,7 @@ ensure_kubeconfig() {
         return 1
     fi
 
-    if ! kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1; then
+    if ! kube_context_reachable "${kube_context}"; then
         log_error "Kubernetes API is not reachable using context '${kube_context}'."
         log_error "The cluster may be unhealthy. Recreate it with: make destroy-infra && make deploy-infra"
         return 1
@@ -153,6 +175,7 @@ main() {
     fi
 
     local reuse_cluster=false
+    local node_ip endpoint
 
     if cluster_exists; then
         if cluster_healthy; then
@@ -193,10 +216,12 @@ main() {
     kubectl get nodes -o wide
     echo
     log_info "Useful Commands:"
+    node_ip="$(talos_controlplane_ip "${CLUSTER_NAME}")"
+    endpoint="$(talos_api_endpoint "${CLUSTER_NAME}")"
     echo "  kubectl get nodes"
     echo "  kubectl get pods -A"
-    echo "  talosctl --context ${CLUSTER_NAME} dashboard"
-    echo "  talosctl --context ${CLUSTER_NAME} health"
+    echo "  talosctl --context ${CLUSTER_NAME} --endpoints ${endpoint} --nodes ${node_ip} dashboard"
+    echo "  talosctl --context ${CLUSTER_NAME} --endpoints ${endpoint} --nodes ${node_ip} health"
     echo
     log_info "Next Steps:"
     echo "  make deploy-observability     # Deploy monitoring stack"

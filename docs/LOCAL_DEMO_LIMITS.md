@@ -67,7 +67,7 @@ When updating an image tag:
   ```
 
   Restart WSL (`wsl --shutdown` from Windows) after changing `.wslconfig`.
-- Ports `6443` (Kubernetes API) and `50000` (Talos API) are bound on `127.0.0.1` by the Docker provisioner.
+- The Docker provisioner maps the Kubernetes API (`6443/tcp`) and Talos API (`50000/tcp`) to localhost ports chosen at cluster creation time; inspect the running containers (`docker ps` / `docker port talos-local-controlplane-1 <port>/tcp`) for the actual mapped ports rather than assuming fixed `6443`/`50000`.
 - If Docker is not running or unreachable, `make check-deps` fails before changing anything.
 
 ### Command sequence
@@ -83,7 +83,7 @@ make verify
 `make bootstrap` runs:
 
 1. `scripts/check-deps.sh` — verifies `docker` + daemon, `kubectl`, `helm`, `talosctl`, `jq`.
-2. `scripts/deploy-talos-native.sh` — detects cluster state from matching Docker containers (or a non-empty `NODES` table from `talosctl cluster show`); creates the `talos-local` cluster (`talosctl cluster create --kubernetes-version 1.31.1 --workers 1 --controlplanes 1 --wait`); reuses an existing cluster only when its API answers a health check, and destroys/recreates it when containers exist but the API is unreachable; always re-exports kubeconfig with `talosctl --context talos-local kubeconfig --force`, selects context `admin@talos-local`, and waits for nodes to be Ready.
+2. `scripts/deploy-talos-native.sh` — detects cluster state from matching Docker containers (or a non-empty `NODES` table from `talosctl cluster show`); creates the `talos-local` cluster (`talosctl cluster create --kubernetes-version 1.31.1 --workers 1 --controlplanes 1 --wait`); reuses an existing cluster only when its API answers a health check, and destroys/recreates it when containers exist but the API is unreachable; skips the kubeconfig re-export when context `admin@talos-local` already reaches the API, otherwise exports it with the control-plane `--nodes` IP and the container-mapped `--endpoints` URL (retrying transient failures), selects context `admin@talos-local`, and waits for nodes to be Ready.
 3. `scripts/deploy-observability.sh` — applies the `monitoring` namespace and Prometheus/Loki/Grafana manifests, installs/upgrades the Alloy operator chart with `helm upgrade --install`, waits for pods and Alloy custom resources, and applies the three self-monitoring Alloy collectors.
 4. `scripts/verify-local.sh` — checks node readiness, workload rollouts, absence of `:latest` platform images, Helm release, Alloy operator pod, and Alloy CR readiness.
 
