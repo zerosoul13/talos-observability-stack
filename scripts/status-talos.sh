@@ -205,9 +205,18 @@ check_kubernetes_cluster() {
         return 0
     fi
 
-    if ! kubectl cluster-info >/dev/null 2>&1; then
+    local current_ctx server
+    current_ctx="$(kubectl config current-context 2>/dev/null || true)"
+    server="$(kubeconfig_current_server)"
+    echo "Kubeconfig context: ${current_ctx:-<none>}"
+    echo "Kubeconfig server:  ${server:-<none>}"
+    echo
+
+    if [ -z "${current_ctx}" ] || ! kube_context_reachable "${current_ctx}"; then
         log_error "Cannot connect to Kubernetes cluster"
-        echo "  Make sure kubeconfig is configured correctly"
+        echo "  Make sure kubeconfig is configured correctly; on WSL2/Docker Desktop use"
+        echo "  the Docker-published API endpoint from: docker port ${CLUSTER_NAME}-controlplane-1 6443/tcp"
+        echo "  (re-run 'make kubeconfig' in talos-observability-stack to validate/fall back)"
         return 0
     fi
 
@@ -258,16 +267,39 @@ check_resource_usage() {
 check_exposed_ports() {
     log_section "Exposed Ports"
 
-    echo -e "  Kubernetes API: https://127.0.0.1:6443"
-    echo -e "  Talos API:      https://127.0.0.1:50000"
+    local kube_endpoint talos_endpoint kube_port talos_port
+    kube_endpoint="$(talos_kube_api_published_endpoint "${CLUSTER_NAME}" 2>/dev/null || true)"
+    talos_endpoint="$(talos_api_endpoint "${CLUSTER_NAME}")"
+
+    if [ -n "${kube_endpoint}" ]; then
+        echo -e "  Kubernetes API (published): ${kube_endpoint}"
+    else
+        echo -e "  Kubernetes API (published): not found (inspect: docker port ${CLUSTER_NAME}-controlplane-1 6443/tcp)"
+    fi
+    echo -e "  Kubernetes API (node IP):   https://$(talos_controlplane_ip "${CLUSTER_NAME}"):6443"
+    echo -e "  Talos API endpoint:         ${talos_endpoint}"
     echo -e "  Grafana/Prometheus are reached via port-forward (make grafana-dashboard / make prometheus-ui)"
     echo
 
-    for port in 6443 50000; do
-        if port_open "${port}"; then
-            echo -e "  ${GREEN}✓${NC} Port ${port} - Listening"
+    for label in kube talos; do
+        if [ "${label}" = "kube" ]; then
+            kube_port="${kube_endpoint##*:}"
+            if [ -z "${kube_port}" ] || [ "${kube_port}" = "${kube_endpoint}" ]; then
+                echo -e "  ${YELLOW}⚠${NC} Kubernetes API published port - not resolvable"
+                continue
+            fi
+            if port_open "${kube_port}"; then
+                echo -e "  ${GREEN}✓${NC} Kubernetes API published port ${kube_port} - Listening"
+            else
+                echo -e "  ${RED}✗${NC} Kubernetes API published port ${kube_port} - Not Listening"
+            fi
         else
-            echo -e "  ${RED}✗${NC} Port ${port} - Not Listening"
+            talos_port="${talos_endpoint##*:}"
+            if port_open "${talos_port}"; then
+                echo -e "  ${GREEN}✓${NC} Talos API published port ${talos_port} - Listening"
+            else
+                echo -e "  ${RED}✗${NC} Talos API published port ${talos_port} - Not Listening"
+            fi
         fi
     done
 }
@@ -276,8 +308,12 @@ print_summary() {
     log_section "Summary"
 
     local issues=0
+    local current_ctx=""
 
-    if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
+    if command -v kubectl >/dev/null 2>&1; then
+        current_ctx="$(kubectl config current-context 2>/dev/null || true)"
+    fi
+    if command -v kubectl >/dev/null 2>&1 && [ -n "${current_ctx}" ] && kube_context_reachable "${current_ctx}"; then
         echo -e "  ${GREEN}✓${NC} Cluster is operational"
     else
         echo -e "  ${RED}✗${NC} Cluster is not operational"

@@ -17,6 +17,16 @@ CLUSTER_NAME="${TALOS_CLUSTER_NAME:-talos-local}"
 KUBERNETES_VERSION="${TALOS_KUBERNETES_VERSION:-1.31.1}"
 WORKERS="${TALOS_WORKERS:-1}"
 CONTROLPLANES="${TALOS_CONTROLPLANES:-1}"
+# Per-node Docker resources. talosctl's defaults (2048 MiB / 2 CPUs) starve the
+# observability + application stacks, and Talos advertises the host's memory to
+# Kubernetes rather than the Docker container limit, so the scheduler
+# oversubscribes undersized nodes. Size each node explicitly and allow
+# overrides for smaller/larger hosts.
+MEMORY="${TALOS_MEMORY:-8192}"
+MEMORY_WORKERS="${TALOS_MEMORY_WORKERS:-${MEMORY}}"
+CPUS="${TALOS_CPUS:-4.0}"
+CPUS_WORKERS="${TALOS_CPUS_WORKERS:-${CPUS}}"
+RECOMMENDED_MEMORY_MIB=8192
 WAIT_TIMEOUT="${TALOS_WAIT_TIMEOUT:-10m}"
 
 log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
@@ -92,11 +102,36 @@ cluster_exists() {
     talosctl_cluster_has_nodes
 }
 
-kube_context_reachable() {
-    local kube_context=$1
+# Warn when an existing cluster's containers are smaller than the stacks need.
+# Kubernetes advertises the WSL host's memory (~29 GiB), not the Docker cap, so
+# an undersized node causes probe timeouts and stalled rollouts across all pods.
+warn_if_nodes_undersized() {
+    if ! command -v docker >/dev/null 2>&1; then
+        return 0
+    fi
 
-    command -v kubectl >/dev/null 2>&1 && \
-        timeout 15 kubectl --context "${kube_context}" --request-timeout=10s cluster-info >/dev/null 2>&1
+    local name mem_bytes mem_mib
+    local undersized=false
+    while IFS= read -r name; do
+        [ -n "${name}" ] || continue
+        mem_bytes="$(docker inspect --format '{{.HostConfig.Memory}}' "${name}" 2>/dev/null || echo 0)"
+        [[ "${mem_bytes}" =~ ^[0-9]+$ ]] || continue
+        [ "${mem_bytes}" -gt 0 ] || continue
+        mem_mib=$(( mem_bytes / 1024 / 1024 ))
+        if [ "${mem_mib}" -lt "${RECOMMENDED_MEMORY_MIB}" ]; then
+            log_warn "Container ${name} is limited to ${mem_mib} MiB RAM (recommended >= ${RECOMMENDED_MEMORY_MIB} MiB)."
+            undersized=true
+        fi
+    done < <(docker ps -a --format '{{.Names}}' 2>/dev/null | while IFS= read -r name; do
+        if [ -n "${name}" ] && is_cluster_container "${name}"; then
+            printf '%s\n' "${name}"
+        fi
+    done)
+
+    if [ "${undersized}" = true ]; then
+        log_warn "Kubernetes advertises the host's memory while Docker caps the node container; probes will time out and pods will stall."
+        log_warn "Recreate the cluster to apply the current defaults (${MEMORY} MiB / ${CPUS} CPU): make destroy-infra && make deploy-infra"
+    fi
 }
 
 cluster_healthy() {
@@ -145,9 +180,7 @@ ensure_kubeconfig() {
         return 1
     fi
 
-    if ! kube_context_reachable "${kube_context}"; then
-        log_error "Kubernetes API is not reachable using context '${kube_context}'."
-        log_error "The cluster may be unhealthy. Recreate it with: make destroy-infra && make deploy-infra"
+    if ! ensure_kube_api_reachable "${CLUSTER_NAME}" "${kube_context}"; then
         return 1
     fi
 }
@@ -180,6 +213,7 @@ main() {
     if cluster_exists; then
         if cluster_healthy; then
             log_warn "Cluster '${CLUSTER_NAME}' already exists and is healthy; reusing it (idempotent)."
+            warn_if_nodes_undersized
             reuse_cluster=true
         else
             log_warn "Cluster '${CLUSTER_NAME}' exists but the API is not reachable; destroying and recreating it."
@@ -191,12 +225,16 @@ main() {
     fi
 
     if [ "${reuse_cluster}" = false ]; then
-        log_info "Creating cluster '${CLUSTER_NAME}' (k8s ${KUBERNETES_VERSION}, ${CONTROLPLANES} controlplane + ${WORKERS} worker; this takes 3-5 minutes)..."
+        log_info "Creating cluster '${CLUSTER_NAME}' (k8s ${KUBERNETES_VERSION}, ${CONTROLPLANES} controlplane ${MEMORY} MiB/${CPUS} CPU + ${WORKERS} worker ${MEMORY_WORKERS} MiB/${CPUS_WORKERS} CPU; this takes 3-5 minutes)..."
         talosctl cluster create \
             --name "${CLUSTER_NAME}" \
             --kubernetes-version "${KUBERNETES_VERSION}" \
             --workers "${WORKERS}" \
             --controlplanes "${CONTROLPLANES}" \
+            --memory "${MEMORY}" \
+            --memory-workers "${MEMORY_WORKERS}" \
+            --cpus "${CPUS}" \
+            --cpus-workers "${CPUS_WORKERS}" \
             --wait \
             --wait-timeout "${WAIT_TIMEOUT}"
         log_info "Cluster created successfully!"

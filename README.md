@@ -32,10 +32,12 @@ A complete, ready-to-go **Grafana Alloy** platform that allows you to test and e
 - **make** (optional; the scripts under `scripts/` can also be run directly)
 
 **System Requirements (allocated to Docker/WSL2):**
-- Minimum: 8GB RAM, 4 CPU cores
-- Recommended: 16GB RAM, 8 CPU cores
+- Minimum (with default node sizing): 16GB RAM, 8 CPU cores
+- Recommended: 16GB+ RAM, 8+ CPU cores
 
-On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=8GB` and `processors=4`) and that the Docker daemon is reachable from the WSL distro (`docker info`).
+`scripts/deploy-talos-native.sh` sizes each Talos node explicitly: 8192 MiB RAM and 4.0 CPUs for the control plane, and `TALOS_MEMORY_WORKERS` (default 8192 MiB) / `TALOS_CPUS_WORKERS` (default 4.0) for workers. Override with `TALOS_MEMORY`, `TALOS_MEMORY_WORKERS`, `TALOS_CPUS`, and `TALOS_CPUS_WORKERS`; node sizing only applies at cluster creation, so recreate an existing cluster (`make destroy-infra && make deploy-infra`) after changing it. Talos advertises the host's memory to Kubernetes rather than the Docker container cap, so the old 2 GiB `talosctl` defaults let the scheduler oversubscribe the single untainted worker and cause cluster-wide probe timeouts and stalled startups.
+
+On WSL2, make sure `.wslconfig` grants enough memory/CPU (for example `memory=16GB` and `processors=8`, or lower `TALOS_MEMORY`/`TALOS_CPUS` on a smaller host, keeping at least 8 GiB for the worker running the platform and Graphite stacks) and that the Docker daemon is reachable from the WSL distro (`docker info`).
 
 ### Deploy in One Command (Idempotent)
 
@@ -454,6 +456,39 @@ make verify
 ```
 
 If `make check-deps` fails on WSL2, start Docker Desktop (with WSL integration enabled) or the Docker daemon inside WSL2, confirm `docker info` succeeds, and check `.wslconfig` has enough memory/CPU for Talos nodes. See [docs/LOCAL_DEMO_LIMITS.md](docs/LOCAL_DEMO_LIMITS.md).
+
+### Kubernetes API unreachable (`dial tcp 10.5.0.2:6443: i/o timeout`) after a recreate
+
+`talosctl kubeconfig` writes the control-plane node IP (`https://10.5.0.2:6443`)
+as the API server. On WSL2 with Docker Desktop that bridge IP is often not
+routable from the WSL distro, even when the cluster is healthy; the reachable
+endpoint is the Docker-published localhost port (`docker port
+talos-local-controlplane-1 6443/tcp`). `make kubeconfig` now verifies the API
+with `/readyz` and falls back to that published endpoint (rewriting the
+kubeconfig cluster server) instead of leaving a broken kubeconfig. If it still
+fails, the cluster itself may be down or out of resources:
+
+```bash
+docker ps -a --filter name=talos-local
+docker inspect --format '{{.Name}} memory={{.HostConfig.Memory}} nanocpus={{.HostConfig.NanoCpus}}' \
+  talos-local-controlplane-1 talos-local-worker-1
+docker stats --no-stream talos-local-controlplane-1 talos-local-worker-1
+kubectl config current-context
+kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+docker port talos-local-controlplane-1 6443/tcp
+talosctl --context talos-local --nodes 10.5.0.2 health
+```
+
+- If the containers are missing, exited, or the host cannot give each node the
+  configured 8192 MiB / 4 CPUs, recreate the cluster (`make destroy-infra &&
+  make deploy-infra`, lowering `TALOS_MEMORY`/`TALOS_CPUS` or raising
+  `.wslconfig` limits as needed) and confirm `make deploy-infra` reaches
+  `Talos Cluster Ready!`.
+- If the containers are up but the node IP times out, run `make kubeconfig`
+  (on a revision with the published-endpoint fallback) and confirm
+  `kubectl get nodes -o wide` works.
+- `make status` now shows the actual published Kubernetes API and Talos API
+  ports plus which kubeconfig server is configured.
 
 ## 📚 Documentation
 

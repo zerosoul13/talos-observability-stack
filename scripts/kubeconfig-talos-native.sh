@@ -42,6 +42,10 @@ main() {
         fi
         log_info "Kubeconfig updated at ${HOME}/.kube/config"
         log_info "Current context: $(kubectl config current-context 2>/dev/null || true)"
+        if ! ensure_kube_api_reachable "${CLUSTER_NAME}" "${KUBE_CONTEXT}"; then
+            exit 1
+        fi
+        log_info "Kubernetes API reachable at $(kubeconfig_current_server)"
     else
         log_error "kubectl is not installed. Install kubectl to use the exported kubeconfig."
         exit 1
